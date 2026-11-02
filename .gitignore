@@ -36,6 +36,8 @@ yarn-error.log*
 
 # env files (can opt-in for committing if needed)
 .env*
+# the template is safe (placeholders only) and documents required variables
+!.env.example
 
 # vercel
 .vercel
