@@ -10,6 +10,8 @@
 // precisely to calibrate it against the athlete's real weight/waist/strength.
 // ─────────────────────────────────────────────────────────────────────────────
 
+import { localDaysBetween } from "@/lib/time"
+
 // ── Goals ────────────────────────────────────────────────────────────────────
 
 export type Goal = "lean_gain" | "recomp" | "fat_loss"
@@ -73,9 +75,6 @@ export function calculateTDEE(
 ): number {
   return Math.round((bmr * activityMultiplier) / 50) * 50
 }
-
-/** Kept for backwards compatibility — the lean-gain factor. */
-export const LEAN_GAIN_SURPLUS = GOAL_ENERGY_FACTOR.lean_gain
 
 /** Base calorie target before any check-in offset: TDEE × goal factor. */
 export function calculateBaseTarget(tdee: number, goal: Goal = "lean_gain"): number {
@@ -164,28 +163,6 @@ export function resolveFatForBudget(calories: number, protein: number, weightKg:
   return Math.max(floor, Math.min(preferred, fit))
 }
 
-/**
- * Full dynamic macro-target chain, recomputed off the athlete's (trend)
- * weight — protein and fat scale with bodyweight.
- */
-export function calculateDynamicTargets(params: {
-  weightKg: number
-  heightCm: number
-  age: number
-  gender: string
-  activityMultiplier?: number
-  calorieAdjustmentOffset?: number
-  goal?: Goal
-}): MacroTargets {
-  const bmr = calculateBMR(params.weightKg, params.heightCm, params.age, params.gender)
-  const tdee = calculateTDEE(bmr, params.activityMultiplier ?? DEFAULT_ACTIVITY_MULTIPLIER)
-  const calories = calculateCurrentTarget(tdee, params.calorieAdjustmentOffset ?? 0, params.goal ?? "lean_gain", bmr)
-  const protein = calculateAutoProtein(params.weightKg)
-  const fat = resolveFatForBudget(calories, protein, params.weightKg)
-  const carbs = calculateTargetCarbs(calories, protein, fat)
-  return { calories, protein, fat, carbs }
-}
-
 // ── Training / rest day cycling (weekly-budget preserving) ──────────────────
 
 // Rest days get this much less than the average day; the saved calories are
@@ -196,10 +173,16 @@ export const REST_DAY_CALORIE_CUT = 0.1
 // some fat. Protein is never cycled.
 const REST_DAY_FAT_SHARE = 0.35
 
+/**
+ * Training/rest-day targets from the average-day `base`. `weightKg`, when
+ * given, enforces the MIN_FAT_PER_KG floor on rest days (the shortfall comes
+ * out of carbs instead). Macros never sum above the day's calories.
+ */
 export function computeDayTargets(
   base: MacroTargets,
   isTrainingDay: boolean,
   trainingDaysPerWeek: number,
+  weightKg?: number | null,
 ): MacroTargets {
   const training = Math.max(0, Math.min(7, Math.round(trainingDaysPerWeek)))
   const restDays = 7 - training
@@ -208,13 +191,31 @@ export function computeDayTargets(
 
   const restCutKcal = Math.round(base.calories * REST_DAY_CALORIE_CUT)
   if (!isTrainingDay) {
-    const fatCut = Math.round((restCutKcal * REST_DAY_FAT_SHARE) / 9)
-    const carbCut = Math.round((restCutKcal * (1 - REST_DAY_FAT_SHARE)) / 4)
+    const calories = base.calories - restCutKcal
+    const fatCutKcal = restCutKcal * REST_DAY_FAT_SHARE
+    // Fat floor: never cut below MIN_FAT_PER_KG × weight (or below base fat,
+    // if the base is already under it). Without a weight, assume the base
+    // sits at FAT_PER_KG and scale it down to the MIN_FAT_PER_KG equivalent.
+    const floorG = weightKg && weightKg > 0
+      ? Math.round(weightKg * MIN_FAT_PER_KG)
+      : Math.round((base.fat * MIN_FAT_PER_KG) / FAT_PER_KG)
+    const floor = Math.min(base.fat, floorG)
+    let fat = Math.max(floor, Math.round(base.fat - fatCutKcal / 9))
+    // Carbs are re-derived from the kcal left after protein + fat, so the
+    // part of the cut fat couldn't absorb (floor) comes out of carbs and the
+    // macros never sum above the day's calories.
+    let remainder = macroRemainderKcal(calories, base.protein, fat)
+    if (remainder < 0) {
+      // Carbs already at 0 — trim fat toward the floor to fit…
+      fat = Math.max(floor, Math.floor((calories - base.protein * 4) / 9))
+      remainder = macroRemainderKcal(calories, base.protein, fat)
+    }
     return {
-      calories: base.calories - restCutKcal,
+      // …and if protein + floor fat still don't fit, cut less on this day.
+      calories: remainder < 0 ? base.protein * 4 + fat * 9 : calories,
       protein: base.protein,
-      fat: Math.max(0, base.fat - fatCut),
-      carbs: Math.max(0, base.carbs - carbCut),
+      fat,
+      carbs: Math.max(0, Math.floor(remainder / 4)),
     }
   }
   // Training day: redistribute the rest days' savings, all as carbohydrate.
@@ -275,11 +276,24 @@ export function isProteinOnTarget(proteinG: number, weightKg: number | null, tar
 
 // ── Strength (performance) signal ───────────────────────────────────────────
 
-/** Estimated 1RM (Epley). Reliable up to ~12 reps; capped there. */
-export function estimateOneRepMax(weightKg: number, reps: number): number {
+/**
+ * Estimated 1RM (Epley). Only reliable up to ~12 reps, so for DISPLAY the
+ * reps are capped there by default. Progress comparisons pass a higher cap
+ * (TREND_REP_CAP) so that more reps at the same load still register as
+ * progress (20 kg × 12 → 20 kg × 14 must not read as "no change").
+ */
+export function estimateOneRepMax(weightKg: number, reps: number, repCap = 12): number {
   if (weightKg <= 0 || reps <= 0) return 0
   if (reps === 1) return weightKg
-  return weightKg * (1 + Math.min(reps, 12) / 30)
+  return weightKg * (1 + Math.min(reps, repCap) / 30)
+}
+
+/** Rep cap for progress/trend comparisons — Epley stays monotonic in reps. */
+export const TREND_REP_CAP = 30
+
+/** e1RM for comparing performance over time (not for display). */
+export function trendE1rm(weightKg: number, reps: number): number {
+  return estimateOneRepMax(weightKg, reps, TREND_REP_CAP)
 }
 
 export interface PerfSet {
@@ -288,11 +302,11 @@ export interface PerfSet {
   reps: number
 }
 
-/** Best e1RM per exercise in a window. */
+/** Best trend-e1RM per exercise in a window (for comparisons, not display). */
 export function bestE1rmByExercise(sets: PerfSet[]): Map<string, number> {
   const best = new Map<string, number>()
   for (const s of sets) {
-    const e = estimateOneRepMax(s.weightKg, s.reps)
+    const e = trendE1rm(s.weightKg, s.reps)
     if (e > (best.get(s.exerciseId) ?? 0)) best.set(s.exerciseId, e)
   }
   return best
@@ -557,8 +571,9 @@ export function isCheckInDue(
   now: Date = new Date(),
 ): boolean {
   const since = lastCheckInDate ?? anchorDate
-  const daysSince = (now.getTime() - since.getTime()) / (1000 * 60 * 60 * 24)
-  return daysSince >= CHECKIN_MIN_INTERVAL_DAYS
+  // Israel-local calendar days, so the check-in opens at local midnight of
+  // day 14 regardless of the time of day of the previous one.
+  return localDaysBetween(since, now) >= CHECKIN_MIN_INTERVAL_DAYS
 }
 
 // ── Creatine calibration window ─────────────────────────────────────────────

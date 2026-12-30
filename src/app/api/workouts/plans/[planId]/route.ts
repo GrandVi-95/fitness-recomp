@@ -10,7 +10,15 @@ import {
   ValidationError,
 } from "@/lib/validate"
 
-const DEMO_USER_ID = "demo-user"
+import { DEMO_USER_ID } from "@/lib/constants"
+
+// A session counts as history when it was completed or has logged sets. An
+// abandoned session (never finished, no sets) is not history: it's deleted
+// before its workout/plan is removed (WorkoutSession → Workout is NoAction).
+const HISTORY_SESSION = {
+  OR: [{ completedAt: { not: null } }, { sets: { some: {} } }],
+}
+const EMPTY_SESSION = { completedAt: null, sets: { none: {} } }
 
 // ─── Input types ────────────────────────────────────────────────────────────
 
@@ -174,7 +182,7 @@ export async function PUT(
             where: { planId, archivedAt: null },
             include: {
               exercises: { select: { id: true } },
-              _count: { select: { sessions: true } },
+              _count: { select: { sessions: { where: HISTORY_SESSION } } },
             },
           })
           const existingById = new Map(existingWorkouts.map((w) => [w.id, w]))
@@ -194,10 +202,13 @@ export async function PUT(
 
           // c. Workouts omitted from the payload: archive if they have
           //    history (sessions are never lost), hard-delete otherwise.
+          //    Home workouts are always archived: the archived row tells the
+          //    one-time home seed (GET /api/gym/workouts) not to recreate them.
           const incomingWorkoutIds = new Set(incomingWorkouts.flatMap((w) => (w.id ? [w.id] : [])))
           const removed = existingWorkouts.filter((ew) => !incomingWorkoutIds.has(ew.id))
-          const toArchive = removed.filter((w) => w._count.sessions > 0).map((w) => w.id)
-          const toDelete = removed.filter((w) => w._count.sessions === 0).map((w) => w.id)
+          const keepRow = (w: (typeof removed)[number]) => w._count.sessions > 0 || w.environment === "home"
+          const toArchive = removed.filter(keepRow).map((w) => w.id)
+          const toDelete = removed.filter((w) => !keepRow(w)).map((w) => w.id)
           if (toArchive.length > 0) {
             await tx.workout.updateMany({
               where: { id: { in: toArchive } },
@@ -205,6 +216,7 @@ export async function PUT(
             })
           }
           if (toDelete.length > 0) {
+            await tx.workoutSession.deleteMany({ where: { workoutId: { in: toDelete }, ...EMPTY_SESSION } })
             await tx.workout.deleteMany({ where: { id: { in: toDelete } } })
           }
 
@@ -322,10 +334,11 @@ export async function DELETE(
 
     // Plans with logged history are ARCHIVED (plan + its workouts), never
     // deleted — completed sessions and their sets must survive. Plans with
-    // no history are hard-deleted (Workout → WorkoutExercise cascade).
+    // no history are hard-deleted (Workout → WorkoutExercise cascade), after
+    // removing abandoned empty sessions that would block the FK.
     const archived = await db.$transaction(async (tx) => {
       const sessionCount = await tx.workoutSession.count({
-        where: { workout: { planId } },
+        where: { workout: { planId }, ...HISTORY_SESSION },
       })
       if (sessionCount > 0) {
         const now = new Date()
@@ -339,6 +352,7 @@ export async function DELETE(
         })
         return true
       }
+      await tx.workoutSession.deleteMany({ where: { workout: { planId }, ...EMPTY_SESSION } })
       await tx.workoutPlan.delete({ where: { id: planId } })
       return false
     })

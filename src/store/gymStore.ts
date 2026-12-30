@@ -64,6 +64,8 @@ export interface SessionExercise {
   baseline: ExerciseBaseline | null
   // Double-progression suggestion (null for AMRAP / no history)
   progression?: ProgressionSuggestion | null
+  // User-set weight jump for this exercise (kg); undefined = learned/default
+  loadStepKg?: number
 }
 
 export interface LastLoggedSetInfo {
@@ -89,6 +91,9 @@ export interface SyncQueueItem {
     isWarmup:      boolean
     durationSecs?: number
     clientId?:     string
+    // When the set was actually done (ms) — offline-synced sets keep their
+    // real time, so durations and auto-close use the true last-set time.
+    loggedAt?:     number
   }
 }
 
@@ -146,6 +151,10 @@ interface GymState {
   recordSet: (setData: Omit<SetPayload, "clientId">) => string
   updateSetServerId: (tempId: string, serverId: string) => void
   adjustWeight: (exerciseId: string, delta: number) => void
+  /** Saves a new weight step for an exercise in the running session and,
+   *  when given, swaps in the recomputed suggestion (inputs follow it only
+   *  if no working set of that exercise was logged yet). */
+  setExerciseLoadStep: (exerciseId: string, stepKg: number | null, progression?: ProgressionSuggestion | null) => void
   adjustReps: (exerciseId: string, delta: number) => void
   setWeight: (exerciseId: string, value: number) => void
   setReps: (exerciseId: string, value: number) => void
@@ -173,6 +182,12 @@ interface GymState {
   // Awaits every in-flight set POST, then flushes the queue. Resolves with
   // the number of sets still pending (offline) afterwards.
   drainSync: () => Promise<number>
+
+  // ── Forgotten-session auto-close ───────────────────────────
+  /** Set when the server auto-closed the session that was open here; the
+   *  dashboard layout shows it as a toast once, then clears it. */
+  autoClosedNotice: { workoutName: string; setCount: number } | null
+  clearAutoClosedNotice: () => void
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -218,6 +233,31 @@ async function postSet(sessionId: string, payload: SetPayload): Promise<PostResu
   } catch {
     return { ok: false, retry: true }
   }
+}
+
+const GYM_STORE_VERSION = 1
+
+/** A finished rest timer is dropped on reload once it's this stale, so
+ *  reopening the app hours later doesn't show the "go!" overlay / beep. */
+const STALE_REST_GRACE_MS = 2 * 60_000
+
+/** Below this idle time the session is surely still running — skip the
+ *  server check (the server's own rule is 3 h, or 1 h across midnight). */
+const STALE_CHECK_MIN_IDLE_MS = 60 * 60_000
+
+/** Runs once after rehydration from localStorage. Uses the state's own
+ *  actions — hydration is synchronous, so `useGymStore` may not exist yet. */
+function cleanupStaleState(state: GymState) {
+  const now = Date.now()
+  // 1. Rest timer that expired long ago → clear it.
+  if (state.restActive && state.restStartedAt != null) {
+    const endsAt = state.restStartedAt + state.restDurationSecs * 1000
+    if (now - endsAt > STALE_REST_GRACE_MS) {
+      state.skipRest()
+    }
+  }
+  // 2. A forgotten active session is handled by checkStaleActiveSession()
+  //    (the server closes it at its last set and reports back).
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -284,6 +324,7 @@ export const useGymStore = create<GymState>()(
       fatigueLevel: null,
       sleepHours: null,
       pendingSync: [],
+      autoClosedNotice: null,
 
       // ── Actions ────────────────────────────────────────────
       startSession: ({ sessionId, workoutId, workoutName, exercises }) => {
@@ -317,7 +358,7 @@ export const useGymStore = create<GymState>()(
           status: "active",
           exercises,
           currentExIdx: 0,
-      postponed: [],
+          postponed: [],
           loggedSets: {},
           inputWeightKg,
           inputReps,
@@ -353,7 +394,7 @@ export const useGymStore = create<GymState>()(
         const sessionId = get().sessionId
         const tempId = get().logSet(setData)
         if (!sessionId) return tempId
-        const payload: SetPayload = { ...setData, clientId: tempId }
+        const payload: SetPayload = { ...setData, clientId: tempId, loggedAt: Date.now() }
         get().addPendingSync({ sessionId, tempId, payload })
         const p = (async () => {
           const result = await postSet(sessionId, payload)
@@ -380,6 +421,26 @@ export const useGymStore = create<GymState>()(
           return { loggedSets: updated }
         })
       },
+
+      setExerciseLoadStep: (exerciseId, stepKg, progression) =>
+        set((state) => {
+          const exercises = state.exercises.map((ex) =>
+            ex.exerciseId === exerciseId
+              ? {
+                  ...ex,
+                  loadStepKg: stepKg ?? undefined,
+                  ...(progression !== undefined ? { progression } : {}),
+                }
+              : ex,
+          )
+          const untouched = !(state.loggedSets[exerciseId] ?? []).some((s) => !s.isWarmup)
+          if (!progression || !untouched || progression.suggestedWeightKg <= 0) return { exercises }
+          return {
+            exercises,
+            inputWeightKg: { ...state.inputWeightKg, [exerciseId]: progression.suggestedWeightKg },
+            inputReps: { ...state.inputReps, [exerciseId]: progression.suggestedReps || state.inputReps[exerciseId] },
+          }
+        }),
 
       adjustWeight: (exerciseId, delta) =>
         set((state) => ({
@@ -554,7 +615,7 @@ export const useGymStore = create<GymState>()(
       setFatigue: (level) => set({ fatigueLevel: level }),
       setSleepHours: (hours) => set({ sleepHours: hours }),
 
-      markFinished: () => set({ status: "finished", restActive: false }),
+      markFinished: () => set({ status: "finished", restActive: false, restStartedAt: null }),
 
       addPendingSync: (item) =>
         set((state) =>
@@ -568,12 +629,17 @@ export const useGymStore = create<GymState>()(
         return flushChain
       },
 
+      clearAutoClosedNotice: () => set({ autoClosedNotice: null }),
+
       drainSync: async () => {
         await Promise.allSettled([...inFlight])
         await get().flushPendingSync()
         return get().pendingSync.length
       },
 
+      // NOTE: pendingSync is intentionally kept — queued sets belong to a
+      // server session that still exists and keep flushing in the background
+      // (see installPendingSetSync below).
       resetSession: () =>
         set({
           sessionId: null,
@@ -583,7 +649,7 @@ export const useGymStore = create<GymState>()(
           status: "idle",
           exercises: [],
           currentExIdx: 0,
-      postponed: [],
+          postponed: [],
           loggedSets: {},
           inputWeightKg: {},
           inputReps: {},
@@ -599,6 +665,17 @@ export const useGymStore = create<GymState>()(
     },
     {
       name: "recompos-gym-v1",
+      // Bump + extend `migrate` whenever the persisted shape changes.
+      version: GYM_STORE_VERSION,
+      migrate: (persisted, version) => {
+        // v0 → v1: no shape change (version field introduced). Unknown older
+        // shapes are kept as-is; missing fields fall back to initial state.
+        void version
+        return persisted as GymState
+      },
+      onRehydrateStorage: () => (state) => {
+        if (state) cleanupStaleState(state)
+      },
       storage: createJSONStorage(() => {
         // Safe for SSR — falls back to a no-op storage on the server
         if (typeof window === "undefined") {
@@ -613,3 +690,75 @@ export const useGymStore = create<GymState>()(
     }
   )
 )
+
+// ─────────────────────────────────────────────────────────────
+// Background flush of the offline set queue
+// ─────────────────────────────────────────────────────────────
+// Installed once per page load on the client — independent of whether a
+// session is active — so sets queued offline sync as soon as the connection
+// (or the app) comes back, not only when the next session starts.
+
+let pendingSyncInstalled = false
+
+let staleCheckRunning = false
+
+/**
+ * The app reopened with a session still "active" here after a long idle:
+ * sync any queued sets, then ask the server (which auto-closes forgotten
+ * sessions at their last set). Closed/removed there → reset locally and
+ * leave a one-time notice. Offline or server error → leave it untouched.
+ */
+export async function checkStaleActiveSession(): Promise<void> {
+  if (staleCheckRunning || typeof window === "undefined" || navigator.onLine === false) return
+  const st = useGymStore.getState()
+  if (st.status !== "active" || !st.sessionId || st.startedAt == null) return
+  const lastSetAt = Math.max(
+    0,
+    ...Object.values(st.loggedSets).flat().map((s) => s.loggedAt ?? 0),
+  )
+  if (Date.now() - Math.max(st.startedAt, lastSetAt) < STALE_CHECK_MIN_IDLE_MS) return
+
+  staleCheckRunning = true
+  try {
+    const sessionId = st.sessionId
+    await st.drainSync() // queued sets first, so the server sees the real last set
+    const res = await fetch(`/api/gym/sessions/${sessionId}`, { cache: "no-store" })
+    if (!res.ok) return
+    const data = (await res.json()) as {
+      open: boolean
+      deleted?: boolean
+      autoClosed?: boolean
+      setCount?: number
+      workoutName?: string
+    }
+    const now = useGymStore.getState()
+    if (data.open || now.sessionId !== sessionId) return
+    const workoutName = data.workoutName ?? now.workoutName
+    now.resetSession()
+    if (data.autoClosed) {
+      useGymStore.setState({ autoClosedNotice: { workoutName, setCount: data.setCount ?? 0 } })
+    }
+  } catch {
+    // offline / transient — try again on the next visibility change
+  } finally {
+    staleCheckRunning = false
+  }
+}
+
+export function installPendingSetSync(): void {
+  if (pendingSyncInstalled || typeof window === "undefined") return
+  pendingSyncInstalled = true
+  const flush = () => {
+    const { pendingSync, flushPendingSync } = useGymStore.getState()
+    if (pendingSync.length > 0 && navigator.onLine !== false) void flushPendingSync()
+    void checkStaleActiveSession()
+  }
+  window.addEventListener("online", flush)
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") flush()
+  })
+  if (useGymStore.persist.hasHydrated()) flush()
+  else useGymStore.persist.onFinishHydration(flush)
+}
+
+installPendingSetSync()

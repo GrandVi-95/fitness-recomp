@@ -5,6 +5,16 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "v1.23.0",
+    description:
+      "Feat: Machine-aware weight suggestions and auto-closing forgotten workouts. The app learns each machine's weight step from the weights you've logged (e.g. 5, 4.5 or 7 kg) and suggests only weights that machine has; set it yourself with 'קפיצת משקל · שנה' on the exercise card, and the ± buttons follow it. When the next jump is big (over 15%), it asks for up to 2 extra reps first. A workout left open (3 h with no sets, or past midnight) is closed automatically at its last set — on app open and nightly — with a one-time notice; empty sessions are removed.",
+  },
+  {
+    version: "v1.22.0",
+    description:
+      "Review fixes: Settings can no longer overwrite your profile with defaults after a failed load; phone photos are shrunk before upload; progress-photo delete is visible and confirmed; failed food edits/deletes roll back; retries no longer duplicate products or plans; offline sets sync from any page with their real time. Macro paste reads 1,250 and 12,5 correctly; rep gains above 12 count as progress; one capped protein formula everywhere; rest-day fat keeps its floor. Clearer AI errors, current Gemini models, beep + screen-awake rest timer, Keychain-friendly login, 16px inputs.",
+  },
+  {
     version: "v1.21.3",
     description:
       "Fix: Postponing an exercise (machine taken) only moved the progress bar while the same exercise stayed on screen. New 'דחה תרגיל' button (and the down arrow) now brings up the next exercise; postponed exercises queue up and return in order right after it, and postponing twice skips ahead instead of bouncing between two busy machines.",
@@ -336,4 +346,4 @@ export const CHANGELOG: ChangelogEntry[] = [
   },
 ]
 
-export const APP_VERSION = "v1.21.3"
+export const APP_VERSION = "v1.23.0"

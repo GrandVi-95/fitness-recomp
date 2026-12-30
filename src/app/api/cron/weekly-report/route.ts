@@ -7,7 +7,7 @@ import { isValidCronRequest } from "@/lib/auth"
 import { takeRateLimit } from "@/lib/rateLimit"
 import { dayOfWeekStr } from "@/lib/time"
 
-const DEMO_USER_ID = "demo-user"
+import { DEMO_USER_ID } from "@/lib/constants"
 
 // ── Resend client ─────────────────────────────────────────────────────────────
 // Set RESEND_API_KEY in your .env.local / Vercel env vars.

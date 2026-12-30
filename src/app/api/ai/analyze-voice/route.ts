@@ -8,15 +8,17 @@ import { callGemini,
   roundFoodItem,
   sanitizeAndParseJson,
   validateAiItems,
-  AUDIO_BODY_MAX_BYTES, AIUnavailableError, AI_UNAVAILABLE_MESSAGE } from "@/lib/ai"
+  AUDIO_BODY_MAX_BYTES, aiErrorResponse } from "@/lib/ai"
+import { DEMO_USER_ID } from "@/lib/constants"
 import { readJsonBody, ValidationError, type ValidFoodItem } from "@/lib/validate"
 import { getTrendWeight } from "@/lib/targets-server"
 
-const DEMO_USER_ID = "demo-user"
+// AI call: model fallback/retries can take up to AI_TOTAL_DEADLINE_MS (50 s).
+export const maxDuration = 60
 
 // PRIVACY: Audio buffer is transient and not stored on disk or DB
 
-const MAX_AUDIO_BYTES = 10 * 1024 * 1024
+const MAX_AUDIO_BYTES = 3 * 1024 * 1024
 const MAX_MEALS = 10
 const SNACK_MEAL_NAME = "נשנוש"
 
@@ -107,10 +109,10 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // base64 string length × 0.75 ≈ binary byte size; enforce 10 MB limit
+    // base64 string length × 0.75 ≈ binary byte size; enforce 3 MB limit (≈4 MB base64 = the body cap)
     if (audioBase64.length * 0.75 > MAX_AUDIO_BYTES) {
       return NextResponse.json(
-        { error: "קובץ השמע גדול מדי — גודל מקסימלי 10MB" },
+        { error: "קובץ השמע גדול מדי — גודל מקסימלי 3MB" },
         { status: 413 },
       )
     }
@@ -177,9 +179,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ meals })
   } catch (err) {
     console.error("[POST /api/ai/analyze-voice]", err instanceof Error ? err.message : "unknown error")
-    if (err instanceof AIUnavailableError) {
-      return NextResponse.json({ error: AI_UNAVAILABLE_MESSAGE }, { status: 503 })
-    }
+    const aiRes = aiErrorResponse(err)
+    if (aiRes) return aiRes
     return NextResponse.json({ error: "שגיאה בניתוח ההקלטה — נסה שוב" }, { status: 500 })
   }
 }

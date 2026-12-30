@@ -3,7 +3,7 @@ import { revalidatePath } from "next/cache"
 import { db } from "@/lib/db"
 import { optInt, optNum, readJsonBody, ValidationError } from "@/lib/validate"
 
-const DEMO_USER_ID = "demo-user"
+import { DEMO_USER_ID } from "@/lib/constants"
 
 /** POST /api/gym/sessions/[sessionId]/finish
  * Body: { fatigueLevel?: number (1-5), sleepHours?: number }
@@ -49,13 +49,26 @@ export async function POST(
     let alreadyCompleted = session.completedAt != null
 
     if (!alreadyCompleted) {
-      // Duration in minutes from session start to now
-      const computed = Math.round((Date.now() - session.startedAt.getTime()) / 60_000)
+      // A session left open (e.g. finished the next morning) ends at its last
+      // logged set, not "now" — otherwise duration and the completion day are wrong.
+      const STALE_GAP_MS = 3 * 60 * 60 * 1000
+      let endAt = new Date()
+      if (endAt.getTime() - session.startedAt.getTime() > STALE_GAP_MS) {
+        const lastSet = await db.setLog.findFirst({
+          where: { sessionId },
+          orderBy: { loggedAt: "desc" },
+          select: { loggedAt: true },
+        })
+        if (lastSet && endAt.getTime() - lastSet.loggedAt.getTime() > STALE_GAP_MS) {
+          endAt = new Date(lastSet.loggedAt.getTime() + 2 * 60_000)
+        }
+      }
+      const computed = Math.max(0, Math.round((endAt.getTime() - session.startedAt.getTime()) / 60_000))
       // Conditional update — a concurrent duplicate finish can't overwrite it.
       const { count } = await db.workoutSession.updateMany({
         where: { id: sessionId, userId: DEMO_USER_ID, completedAt: null },
         data: {
-          completedAt: new Date(),
+          completedAt: endAt,
           durationMins: computed,
           fatigueLevel: fatigueLevel ?? null,
           ...(sleepHours != null ? { sleepHours } : {}),

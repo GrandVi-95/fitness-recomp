@@ -3,7 +3,7 @@ import { revalidatePath } from "next/cache"
 import { db } from "@/lib/db"
 import { num, readJsonBody, ValidationError } from "@/lib/validate"
 
-const DEMO_USER_ID = "demo-user"
+import { DEMO_USER_ID } from "@/lib/constants"
 const MAX_QUANTITY = 5000
 
 /** PUT /api/nutrition/items/[itemId]
@@ -87,13 +87,12 @@ export async function DELETE(
       return NextResponse.json({ error: "לא נמצא" }, { status: 404 })
     }
 
-    await db.nutritionFoodItem.delete({ where: { id: itemId } })
+    // deleteMany: a concurrent delete of the same item is a no-op, not P2025.
+    await db.nutritionFoodItem.deleteMany({ where: { id: itemId } })
 
-    // Clean up the parent log if it's now empty
-    const remaining = await db.nutritionFoodItem.count({ where: { logId: item.log.id } })
-    if (remaining === 0) {
-      await db.nutritionLog.delete({ where: { id: item.log.id } })
-    }
+    // Clean up the parent log if it's now empty — one conditional statement,
+    // so a concurrent delete can't race between "count" and "delete".
+    await db.nutritionLog.deleteMany({ where: { id: item.log.id, foodItems: { none: {} } } })
 
     revalidatePath("/dashboard")
     revalidatePath("/recovery")

@@ -16,7 +16,8 @@ export const viewport: Viewport = {
   themeColor: "#F9FAFB",
   width: "device-width",
   initialScale: 1,
-  maximumScale: 1,
+  // No maximumScale: pinch-zoom stays available (accessibility). iOS input
+  // focus-zoom is avoided by keeping form controls at >= 16px instead.
   // Required for env(safe-area-inset-*) to resolve to anything but 0 on iOS —
   // without it, the bottom nav has no way to know about the home-indicator
   // gesture band and its outer buttons sit inside that dead zone.

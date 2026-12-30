@@ -1,6 +1,8 @@
 export const dynamic = "force-dynamic"
 
 import { db } from "@/lib/db"
+import { DEMO_USER_ID } from "@/lib/constants"
+import { resolveTargets } from "@/lib/targets-server"
 import RecoveryTabs, { type RecoveryData, type WeeklyData } from "@/components/recovery/RecoveryTabs"
 import { APP_TIME_ZONE, addDaysStr, getLocalWeekBounds, localDateStr, startOfLocalDay } from "@/lib/time"
 import { isProteinOnTarget } from "@/utils/nutrition-math"
@@ -13,8 +15,6 @@ import {
   weeklyVolumeByMuscle,
   type MetricKind,
 } from "@/lib/training"
-
-const DEMO_USER_ID = "demo-user"
 
 const DAY_LABELS_HE = ["א'", "ב'", "ג'", "ד'", "ה'", "ו'", "שב'"]
 
@@ -37,15 +37,15 @@ async function getRecoveryData(): Promise<RecoveryData> {
     db.setLog.findMany({
       where: {
         isWarmup: false,
-        session: { userId: DEMO_USER_ID, completedAt: { not: null }, startedAt: { gte: sevenDaysAgo } },
+        session: { userId: DEMO_USER_ID, completedAt: { gte: sevenDaysAgo } },
       },
       select: { exercise: { select: { name: true, primaryMuscle: true, secondaryMuscles: true } } },
     }),
     // One query over the whole streak window, grouped by local week in memory
     db.workoutSession.findMany({
-      where: { userId: DEMO_USER_ID, completedAt: { not: null }, startedAt: { gte: streakWindowStart(now) } },
+      where: { userId: DEMO_USER_ID, completedAt: { gte: streakWindowStart(now) } },
       select: {
-        startedAt: true,
+        completedAt: true,
         sets: {
           where: { isWarmup: false },
           select: {
@@ -90,6 +90,7 @@ async function getWeeklyData(): Promise<WeeklyData> {
 
   const [
     user,
+    targets,
     activePlan,
     thisWeekSessionCount,
     comparisonSessions,
@@ -100,23 +101,24 @@ async function getWeeklyData(): Promise<WeeklyData> {
       where: { id: DEMO_USER_ID },
       include: { userSettings: true },
     }),
+    // Same resolver as the dashboard: trend weight, capped auto-protein.
+    resolveTargets(DEMO_USER_ID, localDateStr(now)),
     db.workoutPlan.findFirst({
       where: { userId: DEMO_USER_ID, isActive: true, archivedAt: null },
       include: { workouts: { where: { archivedAt: null, environment: "gym" }, select: { id: true } } },
     }),
     db.workoutSession.count({
-      where: { userId: DEMO_USER_ID, startedAt: { gte: thisWeek.start }, completedAt: { not: null } },
+      where: { userId: DEMO_USER_ID, completedAt: { gte: thisWeek.start } },
     }),
     // Progression compares the two most recent COMPLETED weeks — never a
     // partial current week against a full one.
     db.workoutSession.findMany({
       where: {
         userId: DEMO_USER_ID,
-        startedAt: { gte: priorWeek.start, lt: thisWeek.start },
-        completedAt: { not: null },
+        completedAt: { gte: priorWeek.start, lt: thisWeek.start },
       },
       select: {
-        startedAt: true,
+        completedAt: true,
         sets: {
           where: { isWarmup: false },
           select: {
@@ -139,15 +141,11 @@ async function getWeeklyData(): Promise<WeeklyData> {
     }),
   ])
 
-  const latestWeight =
-    bodyMetrics.filter((m) => new Date(m.date) >= thisWeek.start).at(-1)?.weightKg ??
-    bodyMetrics.at(-1)?.weightKg ?? null
-
-  let targetProtein = user?.targetProtein ?? 185
-  if (user?.userSettings?.autoProteinGoal && latestWeight) {
-    targetProtein = Math.round(latestWeight * 2.2)
-  }
-  const targetCalories = user?.targetCalories ?? 2600
+  // Average-day targets from the shared resolver (the dashboard uses the
+  // same base for per-day weekly comparisons), off the 7-day trend weight.
+  const latestWeight = targets.weightKg
+  const targetProtein = targets.base.protein
+  const targetCalories = targets.base.calories
 
   // ── Progressive overload: last completed week vs the week before ──────
   interface ExStats {
@@ -164,7 +162,7 @@ async function getWeeklyData(): Promise<WeeklyData> {
   const priorWeekSets: { exerciseId: string; weightKg: number; reps: number; durationSecs: number | null }[] = []
 
   for (const session of comparisonSessions) {
-    const inLastWeek = session.startedAt >= lastWeek.start
+    const inLastWeek = session.completedAt != null && session.completedAt >= lastWeek.start
     for (const set of session.sets) {
       if (!inLastWeek) {
         priorWeekSets.push(set)
@@ -198,7 +196,7 @@ async function getWeeklyData(): Promise<WeeklyData> {
       where: {
         exerciseId: { in: exerciseIds },
         isWarmup: false,
-        session: { userId: DEMO_USER_ID, completedAt: { not: null }, startedAt: { lt: lastWeek.start } },
+        session: { userId: DEMO_USER_ID, completedAt: { lt: lastWeek.start } },
       },
       select: { exerciseId: true, weightKg: true, reps: true, durationSecs: true },
     })

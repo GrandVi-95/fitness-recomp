@@ -49,7 +49,9 @@ interface Props {
     carbs:    number
     fats:     number
   }
-  dietaryPreference: string
+  /** Currently unused here — the suggest API reads the preference from the
+   *  user's settings server-side. Kept so callers don't break. */
+  dietaryPreference?: string
   onUseSuggestion?: (ingredientsText: string) => void
 }
 
@@ -64,7 +66,7 @@ function extractIngredients(suggestion: string, excluded: string[]): string {
   }
 }
 
-export default function MealSuggester({ remaining, dietaryPreference, onUseSuggestion }: Props) {
+export default function MealSuggester({ remaining, onUseSuggestion }: Props) {
   const [suggestion, setSuggestion]       = useState<string | null>(null)
   const [loading, setLoading]             = useState(false)
   const [error, setError]                 = useState<string | null>(null)
@@ -209,12 +211,12 @@ export default function MealSuggester({ remaining, dietaryPreference, onUseSugge
               )}
 
               <div className={cn("flex flex-wrap gap-x-3 gap-y-1 text-[11px] font-semibold transition-opacity", pendingRemovals && "opacity-40")}>
-                <span className="text-[#FF9500]">{meal.macros.calories} קק"ל</span>
-                <span className="text-[#007AFF]">{meal.macros.protein}ג' חלב'</span>
-                <span className="text-[#34C759]">{meal.macros.carbs}ג' פחמ'</span>
-                <span className="text-amber-600">{meal.macros.fat}ג' שומן</span>
+                <span className="text-[#FF9500]">{meal.macros.calories} קק&quot;ל</span>
+                <span className="text-[#007AFF]">{meal.macros.protein}ג&apos; חלב&apos;</span>
+                <span className="text-[#34C759]">{meal.macros.carbs}ג&apos; פחמ&apos;</span>
+                <span className="text-amber-600">{meal.macros.fat}ג&apos; שומן</span>
                 {meal.macros.sugar !== null && (
-                  <span className="text-rose-500">{meal.macros.sugar}ג' סוכר</span>
+                  <span className="text-rose-500">{meal.macros.sugar}ג&apos; סוכר</span>
                 )}
               </div>
             </div>
@@ -348,7 +350,7 @@ export default function MealSuggester({ remaining, dietaryPreference, onUseSugge
             placeholder="לדוגמה: ביצים, גבינה, ברוקולי..."
             dir="rtl"
             disabled={loading}
-            className="flex-1 bg-gray-50 border border-gray-200 rounded-2xl px-3 py-2 text-sm text-gray-900 placeholder:text-gray-300 focus:outline-none focus:border-violet-400 transition-colors disabled:opacity-50"
+            className="flex-1 bg-gray-50 border border-gray-200 rounded-2xl px-3 py-2 text-base text-gray-900 placeholder:text-gray-300 focus:outline-none focus:border-violet-400 transition-colors disabled:opacity-50"
           />
           <button
             onClick={() => suggest(ingredients.trim())}

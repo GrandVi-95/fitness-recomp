@@ -15,6 +15,21 @@ export function getTodayBounds(now: Date = new Date()): { startOfDay: Date; next
   return { startOfDay: start, nextStartOfDay: nextStart }
 }
 
+/**
+ * Planned meals expire with their day: deletes unconfirmed planned logs from
+ * before today (Israel date). Items cascade. Best-effort — never throws.
+ */
+export async function deleteStalePlannedLogs(userId: string): Promise<void> {
+  try {
+    const { startOfDay } = getTodayBounds()
+    await db.nutritionLog.deleteMany({
+      where: { userId, status: "planned", date: { lt: startOfDay } },
+    })
+  } catch (err) {
+    console.error("[deleteStalePlannedLogs]", err instanceof Error ? err.message : "unknown error")
+  }
+}
+
 // ─── Shared types ─────────────────────────────────────────────────────────────
 
 export interface TodayNutritionEntry {

@@ -94,6 +94,16 @@ export const LIQUID_SERVING_ML = 250
 // ─── Macro target calculator — single source of truth ────────────────────────
 
 /**
+ * Auto protein target (2.2 g/kg of total weight), capped so protein plus the
+ * fat floor still fit inside the calorie budget. The ONE formula every caller
+ * (targets, settings preview/validation, recovery) must use.
+ */
+export function resolveAutoProtein(weightKg: number, calories: number): number {
+  const fatFloorKcal = Math.round(weightKg * MIN_FAT_PER_KG) * 9
+  return Math.max(0, Math.min(calculateAutoProtein(weightKg), Math.floor((calories - fatFloorKcal) / 4)))
+}
+
+/**
  * Canonical macro target formula (pure). Server code should normally call
  * resolveTargets() in lib/targets-server.ts, which feeds this with the trend
  * weight and the synced calorie target.
@@ -112,16 +122,10 @@ export function computeTargets(params: {
   weightKg?:        number | null
 }): MacroTargets {
   const calories = params.targetCalories ?? 2600
-  let protein    = (params.autoProteinGoal && params.weightKg)
-    ? calculateAutoProtein(params.weightKg)
+  // Auto protein is capped so protein + the fat floor still fit the budget.
+  const protein  = (params.autoProteinGoal && params.weightKg)
+    ? resolveAutoProtein(params.weightKg, calories)
     : (params.targetProtein ?? 185)
-  // Auto protein (2.2 g/kg of TOTAL weight) can exceed what a low calorie
-  // budget allows at higher body weights. Cap it so protein + the fat floor
-  // still fit — an impossible target helps nobody.
-  if (params.autoProteinGoal && params.weightKg) {
-    const fatFloorKcal = Math.round(params.weightKg * MIN_FAT_PER_KG) * 9
-    protein = Math.max(0, Math.min(protein, Math.floor((calories - fatFloorKcal) / 4)))
-  }
   const fat = params.weightKg
     ? resolveFatForBudget(calories, protein, params.weightKg)
     : (params.targetFats ?? Math.round((calories * 0.25) / 9))

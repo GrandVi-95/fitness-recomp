@@ -1,12 +1,14 @@
 "use client"
 
 import { createContext, useContext, useCallback, useRef, useState } from "react"
-import { CheckCircle2 } from "lucide-react"
+import { CheckCircle2, AlertCircle } from "lucide-react"
 import { cn } from "@/lib/utils"
 
 interface ToastOptions {
   title:    string
   subtitle?: string
+  /** "error" swaps the green check for a red alert icon. Default "success". */
+  variant?: "success" | "error"
 }
 
 interface ToastContextValue {
@@ -50,7 +52,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       {children}
       {toast && (
         <div
-          aria-live="polite"
+          aria-live={toast.variant === "error" ? "assertive" : "polite"}
           dir="rtl"
           className={cn(
             // Centering is direction-agnostic — left-1/2 (physical) pairs
@@ -64,7 +66,11 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
             visible ? "opacity-100 translate-y-0" : "opacity-0 translate-y-2",
           )}
         >
-          <CheckCircle2 size={20} className="text-[#34C759] shrink-0 mt-0.5" />
+          {toast.variant === "error" ? (
+            <AlertCircle size={20} className="text-[#FF3B30] shrink-0 mt-0.5" />
+          ) : (
+            <CheckCircle2 size={20} className="text-[#34C759] shrink-0 mt-0.5" />
+          )}
           <div className="min-w-0">
             <p className="text-[14px] font-semibold text-gray-900">{toast.title}</p>
             {toast.subtitle && (

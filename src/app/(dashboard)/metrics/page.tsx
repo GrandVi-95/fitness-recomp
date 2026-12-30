@@ -7,6 +7,8 @@ import {
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { useToast } from "@/components/ui/Toast"
+import { resizeImage } from "@/lib/image"
+import { apiFetch, errorMessage } from "@/lib/apiFetch"
 
 // ── Types ─────────────────────────────────────────────────────
 interface BodyMetric {
@@ -42,18 +44,6 @@ interface ProgressPhoto {
 
 // Shared "bento box" card treatment — matches the dashboard page / CheckInCard.
 const CARD = "bg-white rounded-[2rem] shadow-[0_8px_30px_rgb(0,0,0,0.04)]"
-
-// Downscale to max 1280px JPEG before upload — keeps stored photos small.
-async function resizeImage(file: File, maxDim = 1280, quality = 0.82): Promise<string> {
-  const bitmap = await createImageBitmap(file)
-  const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height))
-  const canvas = document.createElement("canvas")
-  canvas.width = Math.round(bitmap.width * scale)
-  canvas.height = Math.round(bitmap.height * scale)
-  canvas.getContext("2d")?.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
-  bitmap.close()
-  return canvas.toDataURL("image/jpeg", quality)
-}
 
 // ── תצוגת תאריך מקומית ───────────────────────────────────────
 function formatDate(iso: string): string {
@@ -162,7 +152,7 @@ function WeightLogForm({ onSaved }: { onSaved: (weightKg: number) => void }) {
             min={20}
             max={300}
             step={0.1}
-            className="w-full bg-gray-50 border border-gray-200 rounded-2xl px-3 py-2.5 text-sm text-center font-bold text-gray-900 focus:outline-none focus:border-[#007AFF]"
+            className="w-full bg-gray-50 border border-gray-200 rounded-2xl px-3 py-2.5 text-base text-center font-bold text-gray-900 focus:outline-none focus:border-[#007AFF]"
           />
         </div>
         <div className="space-y-1">
@@ -175,7 +165,7 @@ function WeightLogForm({ onSaved }: { onSaved: (weightKg: number) => void }) {
             min={3}
             max={60}
             step={0.1}
-            className="w-full bg-gray-50 border border-gray-200 rounded-2xl px-3 py-2.5 text-sm text-center text-gray-900 focus:outline-none focus:border-[#007AFF]"
+            className="w-full bg-gray-50 border border-gray-200 rounded-2xl px-3 py-2.5 text-base text-center text-gray-900 focus:outline-none focus:border-[#007AFF]"
           />
         </div>
       </div>
@@ -190,7 +180,7 @@ function WeightLogForm({ onSaved }: { onSaved: (weightKg: number) => void }) {
           min={40}
           max={200}
           step={0.1}
-          className="w-full bg-gray-50 border border-gray-200 rounded-2xl px-3 py-2.5 text-sm text-center text-gray-900 focus:outline-none focus:border-[#007AFF]"
+          className="w-full bg-gray-50 border border-gray-200 rounded-2xl px-3 py-2.5 text-base text-center text-gray-900 focus:outline-none focus:border-[#007AFF]"
         />
       </div>
       {error && (
@@ -216,7 +206,9 @@ export default function MetricsPage() {
   const [showForm, setShowForm] = useState(false)
 
   // Photos state
+  const { showToast: showPageToast } = useToast()
   const [photos, setPhotos]             = useState<ProgressPhoto[]>([])
+  const [deletingPhotoId, setDeletingPhotoId] = useState<string | null>(null)
   const [photoAngle, setPhotoAngle]     = useState<"front" | "back" | "side_left" | "side_right">("front")
   const [uploadingPhoto, setUploadingPhoto] = useState(false)
   const [photoError, setPhotoError]     = useState<string | null>(null)
@@ -281,9 +273,19 @@ export default function MetricsPage() {
     }
   }
 
-  const handleDeletePhoto = async (id: string) => {
-    await fetch(`/api/photos/${id}`, { method: "DELETE" })
-    setPhotos((prev) => prev.filter((p) => p.id !== id))
+  const handleDeletePhoto = async (photo: ProgressPhoto) => {
+    const label = `${ANGLE_LABELS[photo.angle] ?? photo.angle} · ${formatDate(photo.date)}`
+    if (!window.confirm(`למחוק את התמונה (${label})? לא ניתן לשחזר.`)) return
+    setDeletingPhotoId(photo.id)
+    try {
+      await apiFetch(`/api/photos/${photo.id}`, { method: "DELETE" })
+      // Removed only after the server confirmed the delete.
+      setPhotos((prev) => prev.filter((p) => p.id !== photo.id))
+    } catch (e) {
+      showPageToast({ title: "מחיקת התמונה נכשלה", subtitle: errorMessage(e), variant: "error" })
+    } finally {
+      setDeletingPhotoId(null)
+    }
   }
 
   if (loading) {
@@ -567,7 +569,7 @@ export default function MetricsPage() {
         {photos.length > 0 && (
           <div className="grid grid-cols-3 gap-2">
             {photos.map((photo) => (
-              <div key={photo.id} className="relative group aspect-square rounded-xl overflow-hidden bg-gray-100">
+              <div key={photo.id} className="relative aspect-square rounded-xl overflow-hidden bg-gray-100">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   src={photo.url}
@@ -575,17 +577,22 @@ export default function MetricsPage() {
                   loading="lazy"
                   className="w-full h-full object-cover"
                 />
-                {/* hover overlay */}
-                <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center gap-1">
-                  <p className="text-[10px] text-white font-medium">{ANGLE_LABELS[photo.angle] ?? photo.angle}</p>
-                  <p className="text-[9px] text-white/70">{formatDate(photo.date)}</p>
-                  <button
-                    onClick={() => handleDeletePhoto(photo.id)}
-                    className="mt-1 p-1.5 bg-[#FF3B30]/90 hover:bg-[#FF3B30] rounded-lg transition-colors"
-                  >
-                    <Trash2 size={12} />
-                  </button>
+                {/* caption strip — always visible (no hover on iPhone) */}
+                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/60 to-transparent px-1.5 pt-4 pb-1">
+                  <p className="text-[10px] text-white font-medium leading-tight">{ANGLE_LABELS[photo.angle] ?? photo.angle}</p>
+                  <p className="text-[9px] text-white/80 leading-tight">{formatDate(photo.date)}</p>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => handleDeletePhoto(photo)}
+                  disabled={deletingPhotoId === photo.id}
+                  aria-label={`מחק תמונה — ${ANGLE_LABELS[photo.angle] ?? photo.angle}, ${formatDate(photo.date)}`}
+                  className="absolute top-1 end-1 w-8 h-8 flex items-center justify-center bg-black/45 hover:bg-[#FF3B30] active:bg-[#FF3B30] text-white rounded-full transition-colors disabled:opacity-50"
+                >
+                  {deletingPhotoId === photo.id
+                    ? <Loader2 size={13} className="animate-spin" />
+                    : <Trash2 size={13} />}
+                </button>
               </div>
             ))}
           </div>

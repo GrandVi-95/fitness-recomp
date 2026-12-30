@@ -6,14 +6,16 @@ import { callGemini,
   requestErrorResponse,
   resolveGeminiKey,
   sanitizeAndParseJson,
-  IMAGE_BODY_MAX_BYTES, AIUnavailableError, AI_UNAVAILABLE_MESSAGE } from "@/lib/ai"
+  IMAGE_BODY_MAX_BYTES, aiErrorResponse } from "@/lib/ai"
+import { DEMO_USER_ID } from "@/lib/constants"
 import { num, readJsonBody, ValidationError } from "@/lib/validate"
 
-const DEMO_USER_ID = "demo-user"
+// AI call: model fallback/retries can take up to AI_TOTAL_DEADLINE_MS (50 s).
+export const maxDuration = 60
 
-// Max ~5 MB binary (≈6.7 MB of base64) — labels photographed on a phone are
-// well under this; the whole JSON body is also capped before parsing.
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024
+// Max ~3 MB binary (≈4 MB of base64, the body cap / under Vercel's 4.5 MB
+// request limit) — images are downscaled client-side to ≤1280px JPEG first.
+const MAX_IMAGE_BYTES = 3 * 1024 * 1024
 
 interface ScannedLabel {
   productName:     string | null
@@ -118,7 +120,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "חסרה תמונה" }, { status: 400 })
     }
     if (image.length * 0.75 > MAX_IMAGE_BYTES) {
-      return NextResponse.json({ error: "התמונה גדולה מדי — עד 5MB" }, { status: 413 })
+      return NextResponse.json({ error: "התמונה גדולה מדי — עד 3MB" }, { status: 413 })
     }
     if (typeof mimeType !== "string" || !/^image\/[a-z0-9.+-]+$/i.test(mimeType)) {
       return NextResponse.json({ error: "סוג קובץ לא נתמך" }, { status: 400 })
@@ -147,7 +149,7 @@ export async function POST(request: Request) {
       }],
       {
         systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-        generationConfig:  { maxOutputTokens: 2048, responseMimeType: "application/json" },
+        generationConfig:  { maxOutputTokens: 4096, responseMimeType: "application/json" },
       },
     )
 
@@ -201,9 +203,8 @@ export async function POST(request: Request) {
     return NextResponse.json(result)
   } catch (err) {
     console.error("[POST /api/ai/scan-label]", err instanceof Error ? err.message : "unknown error")
-    if (err instanceof AIUnavailableError) {
-      return NextResponse.json({ error: AI_UNAVAILABLE_MESSAGE }, { status: 503 })
-    }
+    const aiRes = aiErrorResponse(err)
+    if (aiRes) return aiRes
     return NextResponse.json({ error: "שגיאה בסריקת התווית" }, { status: 500 })
   }
 }

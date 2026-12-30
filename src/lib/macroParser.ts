@@ -36,6 +36,11 @@ const STRUCTURED_KEYS: Record<string, Field> = {
   satfat: "saturatedFat", saturatedfat: "saturatedFat", sat_fat: "saturatedFat",
 }
 
+const STRUCTURED_SPLIT = new RegExp(
+  String.raw`[,;|](?=\s*(?:name|${Object.keys(STRUCTURED_KEYS).join("|")})\s*[=:])`,
+  "i",
+)
+
 // Order matters: saturated fat must be tried before plain fat.
 const FREE_TEXT_LABELS: { field: Field; re: RegExp }[] = [
   { field: "saturatedFat", re: /(saturated\s*fat|sat\.?\s*fat|שומן\s*רווי)/i },
@@ -47,13 +52,26 @@ const FREE_TEXT_LABELS: { field: Field; re: RegExp }[] = [
   { field: "fat",          re: /(fats?|שומנים|שומן)/i },
 ]
 
-const NUM = String.raw`~?\s*(\d+(?:[.,]\d+)?)(?:\s*[-–]\s*(\d+(?:[.,]\d+)?))?`
+// One number: "1,250" / "1,250.5" (comma = thousands separator), "12,5" /
+// "12.5" (decimal), or a plain integer. A comma followed by exactly 3 digits
+// is a thousands separator; followed by 1–2 digits it's a decimal comma.
+const NUMBER = String.raw`(?:\d{1,3}(?:,\d{3})+(?!\d)(?:\.\d+)?|\d+(?:\.\d+|,\d{1,2}(?!\d))?)`
+const NUM = String.raw`~?\s*(${NUMBER})(?:\s*[-–]\s*(${NUMBER}))?`
+
+function parseNumber(s: string): number {
+  if (/^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(s)) return parseFloat(s.replace(/,/g, ""))
+  return parseFloat(s.replace(",", "."))
+}
 
 function toNum(a: string, b?: string): number {
-  const x = parseFloat(a.replace(",", "."))
+  const x = parseNumber(a)
   if (!b) return x
-  return (x + parseFloat(b.replace(",", "."))) / 2
+  return (x + parseNumber(b)) / 2
 }
+
+// Energy in kilojoules ("2180 kJ", "2180 קילוג'ול") — dropped before parsing
+// so "Energy 2180 kJ / 520 kcal" reads as 520 kcal.
+const KJ_SPAN = new RegExp(NUMBER + String.raw`\s*(?:kj(?![a-z])|קילו\s*ג['׳]?ול)\s*[/|]?`, "gi")
 
 function emptyMeal(name = ""): ParsedMeal {
   return { name, calories: null, protein: null, carbs: null, fat: null, sugar: null, fiber: null, saturatedFat: null }
@@ -65,7 +83,9 @@ function parseStructured(text: string): ParsedMeal[] {
     const m = /MACROS\s*:?\s*(.+)$/i.exec(line.replace(/[*`]/g, ""))
     if (!m) continue
     const meal = emptyMeal()
-    for (const part of m[1].split(/[,;|]/)) {
+    // Split only before a known `key=` / `key:` token, so commas inside a
+    // value survive: "name=עוף, אורז וסלט, kcal=1,250, fat=12,5".
+    for (const part of m[1].split(STRUCTURED_SPLIT)) {
       const kv = /^\s*([A-Za-z_]+)\s*[=:]\s*(.+?)\s*$/.exec(part)
       if (!kv) continue
       const key = kv[1].toLowerCase()
@@ -86,7 +106,7 @@ function parseFreeText(text: string): ParsedMeal | null {
   const meal = emptyMeal()
   const found: Partial<Record<Field, { value: number; isTotal: boolean }>> = {}
   for (const raw of text.split(/\r?\n/)) {
-    const line = raw.replace(/[*`#>]/g, " ")
+    let line = raw.replace(/[*`#>]/g, " ").replace(KJ_SPAN, " ")
     const isTotal = /(total|סה["״']?כ|סך הכל|סיכום)/i.test(line)
     for (const { field, re } of FREE_TEXT_LABELS) {
       // label then number ("Protein: 35g") or number then label ("35g protein")
@@ -100,8 +120,9 @@ function parseFreeText(text: string): ParsedMeal | null {
       const value = after ? toNum(after[2], after[3]) : toNum(before![1], before![2])
       const prev = found[field]
       if (!prev || isTotal || !prev.isTotal) found[field] = { value: round1(value), isTotal }
-      // A line naming saturated fat must not also be read as plain fat.
-      if (field === "saturatedFat") break
+      // The saturated-fat span must not also be read as plain fat — blank it
+      // out and keep scanning ("Total Fat 12g Saturated Fat 4g").
+      if (field === "saturatedFat") line = line.slice(0, m.index) + " " + line.slice(m.index + m[0].length)
     }
   }
   for (const [k, v] of Object.entries(found)) meal[k as Field] = v!.value

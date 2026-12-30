@@ -3,6 +3,10 @@
     {
       "path": "/api/cron/weekly-report",
       "schedule": "0 5 * * 0"
+    },
+    {
+      "path": "/api/cron/close-sessions",
+      "schedule": "30 0 * * *"
     }
   ]
 }

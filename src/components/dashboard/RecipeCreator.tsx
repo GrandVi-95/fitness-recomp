@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useRef, useEffect } from "react"
+import { useState, useRef } from "react"
 import {
   Camera,
   Mic,
@@ -11,6 +11,8 @@ import {
   CheckCircle2,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { resizeImage } from "@/lib/image"
+import { useVoiceRecorder, formatVoiceTimer as formatTimer } from "@/hooks/useVoiceRecorder"
 
 interface RecipeMacros {
   totalCalories: number
@@ -42,27 +44,33 @@ export default function RecipeCreator({ onSaved }: Props) {
   const [scanLoading, setScanLoading] = useState(false)
   const [scanError,   setScanError]   = useState<string | null>(null)
 
-  // Voice
-  const [voiceState, setVoiceState] = useState<"idle" | "recording" | "processing">("idle")
-  const [voiceTimer, setVoiceTimer] = useState(0)
-  const [voiceError, setVoiceError] = useState<string | null>(null)
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null)
-  const audioChunksRef   = useRef<Blob[]>([])
-  const timerRef         = useRef<ReturnType<typeof setInterval> | null>(null)
-  const mediaStreamRef   = useRef<MediaStream | null>(null)
+  // Voice — appends every recognised item to the ingredients field
+  const { voiceState, voiceTimer, voiceError, handleVoiceClick } = useVoiceRecorder({
+    onAudio: async (audioBase64, mimeType, setVoiceError) => {
+      const res  = await fetch("/api/ai/analyze-voice", {
+        method:  "POST",
+        headers: { "Content-Type": "application/json" },
+        body:    JSON.stringify({ audioBase64, mimeType }),
+      })
+      const data = await res.json()
+      if (!res.ok) { setVoiceError(data.error ?? "שגיאה בניתוח ההקלטה"); return }
+      // /api/ai/analyze-voice now returns one item per distinct food item per
+      // meal — flatten every meal's items into one ingredients string.
+      type VoiceItem = { name: string; quantity: number; unit: string }
+      const meals = (data.meals ?? []) as Array<{ items?: VoiceItem[] }>
+      const all = meals
+        .flatMap((m) => m.items ?? [])
+        .map((it) => `${it.name} ${it.quantity}${it.unit}`)
+        .join(", ")
+      if (all) updateIngredients((prev) => (prev ? `${prev}, ${all}` : all).slice(0, 4000))
+    },
+  })
 
-  // Reset analysis when ingredients change
-  useEffect(() => { setAnalyzed(null) }, [ingredients])
-
-  useEffect(() => {
-    return () => {
-      if (timerRef.current) clearInterval(timerRef.current)
-      mediaStreamRef.current?.getTracks().forEach((t) => t.stop())
-    }
-  }, [])
-
-  const formatTimer = (s: number) =>
-    `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`
+  // Any change to the ingredients invalidates a previous analysis
+  const updateIngredients = (next: string | ((prev: string) => string)) => {
+    setIngredients(next)
+    setAnalyzed(null)
+  }
 
   // ── Camera scan ─────────────────────────────────────────────
   const handleScan = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -71,12 +79,8 @@ export default function RecipeCreator({ onSaved }: Props) {
     setScanLoading(true)
     setScanError(null)
     try {
-      const imageBase64 = await new Promise<string>((resolve, reject) => {
-        const reader   = new FileReader()
-        reader.onload  = () => resolve(reader.result as string)
-        reader.onerror = reject
-        reader.readAsDataURL(file)
-      })
+      // Downscale first — raw camera photos blow past the request-body limit
+      const imageBase64 = await resizeImage(file)
       const res  = await fetch("/api/ai/analyze-image", {
         method:  "POST",
         headers: { "Content-Type": "application/json" },
@@ -89,89 +93,13 @@ export default function RecipeCreator({ onSaved }: Props) {
       const items = (data.items ?? []) as Array<{ name: string; quantity: number; unit: string }>
       const detected = items.map((it) => `${it.name} ${it.quantity}${it.unit}`).join(", ")
       if (detected) {
-        setIngredients((prev) => (prev ? `${prev}, ${detected}` : detected).slice(0, 4000))
+        updateIngredients((prev) => (prev ? `${prev}, ${detected}` : detected).slice(0, 4000))
       }
     } catch {
       setScanError("שגיאה בניתוח התמונה — נסה שוב")
     } finally {
       setScanLoading(false)
       if (scanInputRef.current) scanInputRef.current.value = ""
-    }
-  }
-
-  // ── Voice recording ─────────────────────────────────────────
-  const getSupportedMimeType = (): string => {
-    const types = ["audio/webm", "audio/mp4", "audio/ogg;codecs=opus"]
-    for (const t of types) {
-      if (typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(t)) return t
-    }
-    return "audio/webm"
-  }
-
-  const processVoiceRecording = async (mimeType: string) => {
-    setVoiceError(null)
-    try {
-      const baseMime    = mimeType.split(";")[0] || "audio/webm"
-      const blob        = new Blob(audioChunksRef.current, { type: baseMime })
-      const audioBase64 = await new Promise<string>((resolve, reject) => {
-        const reader   = new FileReader()
-        reader.onload  = () => resolve((reader.result as string).split(",")[1])
-        reader.onerror = reject
-        reader.readAsDataURL(blob)
-      })
-      const res  = await fetch("/api/ai/analyze-voice", {
-        method:  "POST",
-        headers: { "Content-Type": "application/json" },
-        body:    JSON.stringify({ audioBase64, mimeType: baseMime }),
-      })
-      const data = await res.json()
-      if (!res.ok) { setVoiceError(data.error ?? "שגיאה בניתוח ההקלטה"); return }
-      // /api/ai/analyze-voice now returns one item per distinct food item per
-      // meal — flatten every meal's items into one ingredients string.
-      type VoiceItem = { name: string; quantity: number; unit: string }
-      const meals = (data.meals ?? []) as Array<{ items?: VoiceItem[] }>
-      const all = meals
-        .flatMap((m) => m.items ?? [])
-        .map((it) => `${it.name} ${it.quantity}${it.unit}`)
-        .join(", ")
-      if (all) setIngredients((prev) => (prev ? `${prev}, ${all}` : all).slice(0, 4000))
-    } catch {
-      setVoiceError("שגיאה בניתוח ההקלטה — נסה שוב")
-    } finally {
-      setVoiceState("idle")
-    }
-  }
-
-  const handleVoiceClick = async () => {
-    if (voiceState === "recording") {
-      mediaRecorderRef.current?.stop()
-      setVoiceState("processing")
-      return
-    }
-    if (voiceState !== "idle") return
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setVoiceError("הדפדפן אינו תומך בהקלטת שמע")
-      return
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      mediaStreamRef.current = stream
-      const mimeType = getSupportedMimeType()
-      const recorder = new MediaRecorder(stream, { mimeType })
-      audioChunksRef.current = []
-      recorder.ondataavailable = (e) => { if (e.data.size > 0) audioChunksRef.current.push(e.data) }
-      recorder.onstop = () => {
-        mediaStreamRef.current?.getTracks().forEach((t) => t.stop())
-        if (timerRef.current) clearInterval(timerRef.current)
-        processVoiceRecording(mimeType).catch(console.error)
-      }
-      mediaRecorderRef.current = recorder
-      recorder.start()
-      setVoiceState("recording")
-      setVoiceTimer(0)
-      timerRef.current = setInterval(() => setVoiceTimer((t) => t + 1), 1000)
-    } catch {
-      setVoiceError("לא ניתן לגשת למיקרופון — בדוק הרשאות")
     }
   }
 
@@ -241,7 +169,7 @@ export default function RecipeCreator({ onSaved }: Props) {
         onChange={(e) => setName(e.target.value)}
         maxLength={120}
         placeholder="שם המתכון (לדוגמה: פאי טופו גדול)"
-        className="w-full bg-white border border-gray-200 rounded-xl px-3 py-2 text-sm text-gray-900 focus:outline-none focus:border-amber-400 placeholder:text-gray-300 transition-colors"
+        className="w-full bg-white border border-gray-200 rounded-xl px-3 py-2 text-base text-gray-900 focus:outline-none focus:border-amber-400 placeholder:text-gray-300 transition-colors"
         dir="rtl"
       />
 
@@ -250,10 +178,10 @@ export default function RecipeCreator({ onSaved }: Props) {
         <textarea
           rows={3}
           value={ingredients}
-          onChange={(e) => setIngredients(e.target.value)}
+          onChange={(e) => updateIngredients(e.target.value)}
           maxLength={4000}
           placeholder="רכיבים וכמויות לכל המתכון (400 גרם טופו, 2 כפות שמן זית, 100 גרם תרד...)"
-          className="w-full bg-transparent text-sm text-gray-900 focus:outline-none placeholder:text-gray-300 resize-none"
+          className="w-full bg-transparent text-base text-gray-900 focus:outline-none placeholder:text-gray-300 resize-none"
           dir="rtl"
         />
       </div>
@@ -336,10 +264,10 @@ export default function RecipeCreator({ onSaved }: Props) {
         <div className="bg-amber-50 border border-amber-100 rounded-xl p-3 space-y-2.5" dir="rtl">
           <p className="text-[11px] text-amber-700 font-semibold">מאקרו עבור המתכון כולו:</p>
           <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs font-semibold">
-            <span className="text-[#FF9500]">{analyzed.totalCalories} קק"ל</span>
-            <span className="text-[#007AFF]">{analyzed.totalProtein}ג' חלב'</span>
-            <span className="text-[#34C759]">{analyzed.totalCarbs}ג' פחמ'</span>
-            <span className="text-amber-600">{analyzed.totalFat}ג' שומן</span>
+            <span className="text-[#FF9500]">{analyzed.totalCalories} קק&quot;ל</span>
+            <span className="text-[#007AFF]">{analyzed.totalProtein}ג&apos; חלב&apos;</span>
+            <span className="text-[#34C759]">{analyzed.totalCarbs}ג&apos; פחמ&apos;</span>
+            <span className="text-amber-600">{analyzed.totalFat}ג&apos; שומן</span>
           </div>
 
           {/* Default serving % */}
@@ -352,12 +280,12 @@ export default function RecipeCreator({ onSaved }: Props) {
               max={100}
               step={1}
               onChange={(e) => setDefaultPct(Math.max(1, Math.min(100, Number(e.target.value) || 25)))}
-              className="w-14 bg-white border border-gray-200 rounded-lg px-2 py-1 text-xs text-center text-gray-900 focus:outline-none focus:border-amber-400"
+              className="w-14 bg-white border border-gray-200 rounded-lg px-2 py-1 text-base text-center text-gray-900 focus:outline-none focus:border-amber-400"
               dir="ltr"
             />
             <span className="text-xs text-gray-400">%</span>
             <span className="text-xs text-gray-400 ms-auto">
-              ≈ {Math.round(analyzed.totalCalories * defaultPct / 100)} קק"ל
+              ≈ {Math.round(analyzed.totalCalories * defaultPct / 100)} קק&quot;ל
             </span>
           </div>
 

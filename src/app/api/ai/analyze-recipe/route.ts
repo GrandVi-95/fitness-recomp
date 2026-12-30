@@ -6,10 +6,12 @@ import { callGemini,
   resolveGeminiKey,
   sanitizeAndParseJson,
   MAX_FOOD_TEXT_CHARS,
-  TEXT_BODY_MAX_BYTES, AIUnavailableError, AI_UNAVAILABLE_MESSAGE } from "@/lib/ai"
+  TEXT_BODY_MAX_BYTES, aiErrorResponse } from "@/lib/ai"
+import { DEMO_USER_ID } from "@/lib/constants"
 import { num, readJsonBody, ValidationError } from "@/lib/validate"
 
-const DEMO_USER_ID = "demo-user"
+// AI call: model fallback/retries can take up to AI_TOTAL_DEADLINE_MS (50 s).
+export const maxDuration = 60
 
 const RECIPE_PROMPT =
   "You are a precise nutrition calculator. The user will describe the ingredients of an ENTIRE RECIPE BATCH. " +
@@ -93,7 +95,7 @@ export async function POST(request: NextRequest) {
     }], {
       generationConfig: {
         temperature:      0.1,
-        maxOutputTokens:  2048,
+        maxOutputTokens:  4096,
         responseMimeType: "application/json",
       },
     })
@@ -121,9 +123,8 @@ export async function POST(request: NextRequest) {
     })
   } catch (err) {
     console.error("[POST /api/ai/analyze-recipe]", err instanceof Error ? err.message : "unknown error")
-    if (err instanceof AIUnavailableError) {
-      return NextResponse.json({ error: AI_UNAVAILABLE_MESSAGE }, { status: 503 })
-    }
+    const aiRes = aiErrorResponse(err)
+    if (aiRes) return aiRes
     return NextResponse.json({ error: "שגיאה בניתוח המתכון — נסה שוב" }, { status: 500 })
   }
 }

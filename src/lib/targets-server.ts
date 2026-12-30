@@ -117,7 +117,7 @@ export async function resolveTargets(userId: string, dateStr: string = localDate
   // day per the plan reproduces the weekly total exactly.
   const dayTypeSource: ResolvedTargets["dayTypeSource"] = dayPlan?.explicitDayType ? "explicit" : "unset"
   const isTrainingDay = dayTypeSource === "explicit" ? dayPlan!.isTrainingDay : true
-  const day = dayTypeSource === "unset" ? base : computeDayTargets(base, isTrainingDay, trainingDaysPerWeek)
+  const day = dayTypeSource === "unset" ? base : computeDayTargets(base, isTrainingDay, trainingDaysPerWeek, weightKg)
 
   return {
     dateStr,
@@ -165,6 +165,21 @@ export async function snapshotDayPlan(
     create: { userId, date: dateStr, isTrainingDay: t.isTrainingDay, ...snapshot },
   })
   return t
+}
+
+/**
+ * Cheap variant for hot paths (every meal log): one lookup when today's
+ * snapshot already exists. Every target input change (settings, metrics,
+ * check-in, day type) already re-snapshots today via syncStoredTargets /
+ * snapshotDayPlan, so an existing row with real targets is current.
+ */
+export async function ensureDayPlanSnapshot(userId: string, dateStr: string = localDateStr()): Promise<void> {
+  const existing = await db.dayPlan.findUnique({
+    where: { userId_date: { userId, date: dateStr } },
+    select: { targetCalories: true },
+  })
+  if (existing && existing.targetCalories > 0) return
+  await snapshotDayPlan(userId, dateStr)
 }
 
 /**

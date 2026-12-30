@@ -12,7 +12,7 @@ import {
   ValidationError,
 } from "@/lib/validate"
 
-const DEMO_USER_ID = "demo-user"
+import { DEMO_USER_ID } from "@/lib/constants"
 
 /** POST /api/gym/sessions/[sessionId]/sets
  * Body: { exerciseId, setNumber, reps, weightKg, rpe?, isWarmup?, durationSecs?, clientId? }
@@ -40,6 +40,7 @@ export async function POST(
       isWarmup: boolean
       durationSecs: number | null
       clientId: string | null
+      loggedAt: Date
     }
     try {
       const body = await readJsonBody<Record<string, unknown>>(request, 4_000)
@@ -54,6 +55,7 @@ export async function POST(
         isWarmup: body.isWarmup == null ? false : bool(body.isWarmup, "isWarmup"),
         durationSecs: durationSecs && durationSecs > 0 ? durationSecs : null,
         clientId: optStr(body.clientId, "clientId", 64) || null,
+        loggedAt: clientLoggedAt(body.loggedAt),
       }
     } catch (err) {
       if (err instanceof ValidationError) {
@@ -101,7 +103,7 @@ export async function POST(
       isWarmup: data.isWarmup,
       durationSecs: data.durationSecs,
       clientId: data.clientId,
-      loggedAt: new Date(),
+      loggedAt: data.loggedAt,
     }
 
     // ── 4. Write (idempotent when clientId is present) ─────────────────
@@ -143,4 +145,14 @@ export async function POST(
     console.error("[POST /api/gym/sessions/[id]/sets]", err)
     return NextResponse.json({ error: "Failed to save set" }, { status: 500 })
   }
+}
+
+/** The client's set time (offline queue keeps the real time), trusted only
+ *  within the last 48 h and never in the future; otherwise server time. */
+function clientLoggedAt(v: unknown): Date {
+  const now = Date.now()
+  if (typeof v === "number" && Number.isFinite(v) && v > now - 48 * 3_600_000) {
+    return new Date(Math.min(v, now))
+  }
+  return new Date(now)
 }

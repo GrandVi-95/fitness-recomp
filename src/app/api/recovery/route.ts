@@ -7,7 +7,7 @@ import {
   weeklyVolumeByMuscle,
 } from "@/lib/training"
 
-const DEMO_USER_ID = "demo-user"
+import { DEMO_USER_ID } from "@/lib/constants"
 
 /** GET /api/recovery
  *
@@ -39,7 +39,7 @@ export async function GET() {
       db.setLog.findMany({
         where: {
           isWarmup: false,
-          session: { userId: DEMO_USER_ID, completedAt: { not: null }, startedAt: { gte: sevenDaysAgo } },
+          session: { userId: DEMO_USER_ID, completedAt: { gte: sevenDaysAgo } },
         },
         select: {
           exercise: { select: { name: true, primaryMuscle: true, secondaryMuscles: true } },
@@ -49,11 +49,10 @@ export async function GET() {
       db.workoutSession.findMany({
         where: {
           userId: DEMO_USER_ID,
-          completedAt: { not: null },
-          startedAt: { gte: streakWindowStart(now) },
+          completedAt: { gte: streakWindowStart(now) },
         },
         select: {
-          startedAt: true,
+          completedAt: true,
           sets: {
             where: { isWarmup: false },
             select: {

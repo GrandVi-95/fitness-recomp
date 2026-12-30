@@ -4,7 +4,7 @@ import { db } from "@/lib/db"
 import { num, optOneOf, readJsonBody, ValidationError } from "@/lib/validate"
 import { snapshotDayPlan } from "@/lib/targets-server"
 
-const DEMO_USER_ID = "demo-user"
+import { DEMO_USER_ID } from "@/lib/constants"
 
 const MEAL_TYPES = ["breakfast", "lunch", "dinner", "snack", "pre_workout", "post_workout"] as const
 

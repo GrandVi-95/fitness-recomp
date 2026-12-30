@@ -18,11 +18,12 @@ import { getTodayNutrition, getTodayBounds } from "@/lib/nutrition-server"
 import { resolveTargets } from "@/lib/targets-server"
 import { addDaysStr, getLocalWeekBounds, localDateStr } from "@/lib/time"
 import { cn } from "@/lib/utils"
+import { autoCloseStaleSessionsSafe } from "@/lib/gym-server"
+import { DEMO_USER_ID } from "@/lib/constants"
 import { classifyProteinStatus, isProteinOnTarget } from "@/utils/nutrition-math"
 import VersionBadge from "@/components/dashboard/ChangelogModal"
 import CheckInCard from "@/components/dashboard/CheckInCard"
 
-const DEMO_USER_ID  = "demo-user"
 
 // Shared "bento box" card treatment — pure white, extreme rounding, ultra-soft
 // diffused shadow, no visible border. Every card on this page uses this.
@@ -41,6 +42,8 @@ interface WeekDayData {
 // ── Server data helpers ───────────────────────────────────────────────────────
 
 async function getDashboardData() {
+  // Close any gym session the user forgot to finish before reading stats.
+  await autoCloseStaleSessionsSafe(DEMO_USER_ID)
   const { startOfDay } = getTodayBounds()
   const todayKey = localDateStr()
   const twoDaysAgo = getTodayBounds(new Date(startOfDay.getTime() - 36 * 60 * 60 * 1000)).startOfDay

@@ -11,8 +11,9 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
 
-  const handleLogin = async () => {
-    if (!password.trim()) return
+  const handleLogin = async (e?: React.FormEvent) => {
+    e?.preventDefault()
+    if (!password.trim() || loading) return
     setLoading(true)
     setError(null)
 
@@ -54,23 +55,42 @@ export default function LoginPage() {
           </div>
         </div>
 
-        {/* Form */}
-        <div className="space-y-3">
-          <div className="relative">
+        {/* Form — a real <form> with autocomplete hints so iOS Keychain /
+            password managers offer to fill and save the password. */}
+        <form className="space-y-3" onSubmit={handleLogin} method="post" action="/login">
+          {/* Single-account app: a fixed, visually hidden username lets the
+              Keychain store the entry (Safari wants a username field). */}
+          <input
+            type="text"
+            name="username"
+            autoComplete="username"
+            value="recompos"
+            readOnly
+            tabIndex={-1}
+            aria-hidden="true"
+            className="sr-only"
+          />
+          {/* dir="ltr" on the wrapper so the physical right-side padding and
+              the eye button resolve against the same (LTR) direction as the
+              input text instead of the page's RTL. */}
+          <div className="relative" dir="ltr">
             <input
               type={showPassword ? "text" : "password"}
+              name="password"
+              autoComplete="current-password"
+              aria-label="סיסמה"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && handleLogin()}
               placeholder="סיסמה..."
               dir="ltr"
-              className="w-full bg-white border border-gray-200 rounded-2xl px-4 py-4 text-base text-gray-900 placeholder:text-gray-300 focus:outline-none focus:border-[#007AFF] pe-12"
+              className="w-full bg-white border border-gray-200 rounded-2xl ps-4 pe-12 py-4 text-base text-gray-900 placeholder:text-gray-300 focus:outline-none focus:border-[#007AFF]"
               autoFocus
             />
             <button
               type="button"
               onClick={() => setShowPassword((v) => !v)}
               className="absolute inset-y-0 end-3 flex items-center px-2 text-gray-400 hover:text-gray-600 transition-colors"
+              aria-label={showPassword ? "הסתר סיסמה" : "הצג סיסמה"}
               tabIndex={-1}
             >
               {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
@@ -84,7 +104,7 @@ export default function LoginPage() {
           )}
 
           <button
-            onClick={handleLogin}
+            type="submit"
             disabled={loading || !password.trim()}
             className="w-full bg-[#007AFF] hover:bg-[#007AFF]/90 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed rounded-full py-4 text-base font-bold text-white transition"
           >
@@ -94,7 +114,7 @@ export default function LoginPage() {
               "כניסה"
             )}
           </button>
-        </div>
+        </form>
       </div>
     </div>
   )

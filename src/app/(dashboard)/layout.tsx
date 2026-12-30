@@ -12,6 +12,9 @@ import {
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { ToastProvider } from "@/components/ui/Toast"
+import { HeaderDate } from "@/components/ui/HeaderDate"
+import { usePendingSetSync } from "@/hooks/usePendingSetSync"
+import AutoClosedNotice from "@/components/gym/AutoClosedNotice"
 
 const NAV_ITEMS = [
   { href: "/dashboard",   label: "בית",      icon: LayoutDashboard },
@@ -27,9 +30,12 @@ export default function DashboardLayout({
   children: React.ReactNode
 }) {
   const pathname = usePathname()
+  // Flush offline-queued gym sets from any page, not just /gym.
+  usePendingSetSync()
 
   return (
     <ToastProvider>
+    <AutoClosedNotice />
     <div className="flex flex-col min-h-screen">
       {/* Top header — true Apple chrome: white/70 + blur, hairline border */}
       <header className="sticky top-0 z-40 flex items-center justify-between px-5 py-4 border-b border-gray-100 bg-white/70 backdrop-blur-lg">
@@ -37,13 +43,7 @@ export default function DashboardLayout({
           Recomp<span className="text-black">OS</span>
         </span>
         <div className="flex items-center gap-3">
-          <span className="text-xs text-gray-400 font-medium">
-            {new Date().toLocaleDateString("he-IL", {
-              weekday: "short",
-              month: "short",
-              day: "numeric",
-            })}
-          </span>
+          <HeaderDate />
           <Link
             href="/settings"
             className="p-1.5 rounded-full text-gray-400 hover:text-black hover:bg-gray-100 transition-colors"

@@ -14,13 +14,13 @@ import {
   Trophy,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { DEMO_USER_ID } from "@/lib/constants"
 import { db } from "@/lib/db"
 import { addDaysStr, getLocalWeekBounds, localDateStr } from "@/lib/time"
 import { resolveTargets } from "@/lib/targets-server"
-import { dailyAveragedMean, estimateOneRepMax, isProteinOnTarget } from "@/utils/nutrition-math"
+import { dailyAveragedMean, trendE1rm, isProteinOnTarget } from "@/utils/nutrition-math"
 import WeeklyCharts from "./WeeklyCharts"
 
-const DEMO_USER_ID = "demo-user"
 
 const DAY_LABELS_HE = ["א'", "ב'", "ג'", "ד'", "ה'", "ו'", "שב'"]
 
@@ -128,7 +128,7 @@ async function getWeeklyData() {
       }
       prev.thisVolume += set.weightKg * set.reps
       prev.thisMaxWeight = Math.max(prev.thisMaxWeight, set.weightKg)
-      prev.thisBestE1rm = Math.max(prev.thisBestE1rm, estimateOneRepMax(set.weightKg, set.reps))
+      prev.thisBestE1rm = Math.max(prev.thisBestE1rm, trendE1rm(set.weightKg, set.reps))
       exerciseMap.set(set.exerciseId, prev)
     }
   }
@@ -155,7 +155,7 @@ async function getWeeklyData() {
     : []
   const priorBest = new Map<string, number>()
   for (const h of historySets) {
-    const e = estimateOneRepMax(h.weightKg, h.reps)
+    const e = trendE1rm(h.weightKg, h.reps)
     if (e > (priorBest.get(h.exerciseId) ?? 0)) priorBest.set(h.exerciseId, e)
   }
   const hasHistory = new Set(historySets.map((h) => h.exerciseId))
@@ -315,7 +315,6 @@ export default async function WeeklyPage() {
     weightDelta,
   } = data
 
-  const workoutPct = Math.min((workoutsCompleted / workoutGoal) * 100, 100)
   const proteinPct = Math.min((avgProtein / targetProtein) * 100, 100)
   const caloriePct = Math.min((avgCalories / targetCalories) * 100, 100)
 

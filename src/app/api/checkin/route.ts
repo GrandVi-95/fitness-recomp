@@ -23,7 +23,7 @@ import {
   type WeightTrend,
 } from "@/utils/nutrition-math"
 
-const DEMO_USER_ID = "demo-user"
+import { DEMO_USER_ID } from "@/lib/constants"
 
 interface CheckInSignals {
   due: boolean

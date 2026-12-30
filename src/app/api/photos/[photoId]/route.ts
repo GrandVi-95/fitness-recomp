@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server"
 import { db } from "@/lib/db"
 
-const DEMO_USER_ID = "demo-user"
+import { DEMO_USER_ID } from "@/lib/constants"
 
 /** GET /api/photos/[photoId] — serves the image bytes (lazy-loaded by <img>). */
 export async function GET(

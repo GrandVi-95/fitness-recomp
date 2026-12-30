@@ -4,7 +4,7 @@ import { getWeeklyReport } from "@/lib/weeklyReport"
 // Re-export the shared types so existing imports of this path keep working.
 export type { WeeklyReport, WeeklyReportDay, WeeklyReportSummary } from "@/lib/weeklyReport"
 
-const DEMO_USER_ID = "demo-user"
+import { DEMO_USER_ID } from "@/lib/constants"
 
 /** GET /api/reports/weekly?weeksAgo=0 */
 export async function GET(request: Request) {

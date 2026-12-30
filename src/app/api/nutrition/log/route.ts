@@ -1,24 +1,24 @@
 import { NextResponse } from "next/server"
-import Anthropic from "@anthropic-ai/sdk"
 import { revalidatePath } from "next/cache"
 import { db } from "@/lib/db"
-import { callGemini as callGeminiShared,
+import { aiErrorResponse,
+  callAnthropic,
+  callGemini,
+  callOpenAI,
   checkAiRateLimit,
-  fetchWithTimeout,
-  isAbortError,
   lowProteinMealThresholdG,
   requestErrorResponse,
   resolveProviderKey,
   roundFoodItem,
   sanitizeAndParseJson,
   validateAiItems,
-  AI_REQUEST_TIMEOUT_MS,
-  AI_TOTAL_DEADLINE_MS,
-  MAX_FOOD_TEXT_CHARS, AIUnavailableError, AI_UNAVAILABLE_MESSAGE } from "@/lib/ai"
+  MAX_FOOD_TEXT_CHARS } from "@/lib/ai"
 import { readJsonBody, ValidationError, type ValidFoodItem } from "@/lib/validate"
-import { getTrendWeight, snapshotDayPlan } from "@/lib/targets-server"
+import { ensureDayPlanSnapshot, getTrendWeight } from "@/lib/targets-server"
+import { DEMO_USER_ID } from "@/lib/constants"
 
-const DEMO_USER_ID = "demo-user"
+// AI call: model fallback/retries can take up to AI_TOTAL_DEADLINE_MS (50 s).
+export const maxDuration = 60
 
 const MEAL_TYPES = ["breakfast", "lunch", "dinner", "snack", "pre_workout", "post_workout"] as const
 type MealType = (typeof MEAL_TYPES)[number]
@@ -39,7 +39,7 @@ interface ResolvedFoodItem extends ValidFoodItem {
 // Deterministic backup for the rare case an LLM omits the optional `insight`
 // field despite the instruction — keeps the nudge feature from silently
 // disappearing on a flaky response. Absolute per-meal protein, not a ratio.
-function computeFallbackInsight(items: ValidFoodItem[], mealType: MealType, floorG: number): string {
+function computeFallbackInsight(items: Array<{ protein: number }>, mealType: MealType, floorG: number): string {
   if (PROTEIN_CHECK_EXEMPT.includes(mealType)) return ""
   const protein = items.reduce((s, i) => s + i.protein, 0)
   return protein < floorG
@@ -61,10 +61,10 @@ const SYSTEM_PROMPT_TEMPLATE = `אתה עוזר לתיעוד תזונה באפל
    פריט מסוכם אחד כמו "שווארמה עם פסטה ואפונה".
 3. נסה להתאים כל פריט לרשומה קיימת במסד הנתונים לפי שם או כינוי (aliases).
 4. אם הכמות לא צוינה, השתמש בגודל מנה סביר (לדוגמה: 100 גרם לטופו, 200 גרם ליוגורט).
-5. חשב מאקרו על בסיס הכמות שצוינה: (כמות / 100) × ערכי per100g.
+5. חשב מאקרו על בסיס הכמות שצוינה: (כמות / 100) × ערכי ה-100 גרם שבטבלה.
 6. אם מזון לא נמצא במסד הנתונים, כלול אותו עם הערכה מציאותית ו-matchedFoodId כ-null.
 7. שם המזון בתשובה יכול להיות בעברית.
-8. חשב גם sugar (סוכר, תת-קבוצה של פחמימות) ו-saturatedFat (שומן רווי, תת-קבוצה של שומן) לפי per100g אם קיים, אחרת הערך מציאותי.
+8. חשב גם sugar (סוכר, תת-קבוצה של פחמימות) ו-saturatedFat (שומן רווי, תת-קבוצה של שומן) לפי ערכי הטבלה אם קיימים, אחרת הערך מציאותי.
    כמויות של מזון שהותאם למסד הנתונים — תמיד בגרמים (unit "g") או מ"ל (unit "ml") כשאפשר.
 
 9. נדנוד AI (insight) — אחרי שחילצת את כל הפריטים, חשב את סך החלבון (בגרמים) של הארוחה כולה.
@@ -175,7 +175,7 @@ const VACATION_SYSTEM_PROMPT = `אתה עוזר לתיעוד תזונה רגוע
   "insight": "משפט קליל אחד או השמט לגמרי"
 }`
 
-function buildUserMessage(text: string, foodList: object[], knownNames: string[] = []): string {
+function buildUserMessage(text: string, foodTable: string, knownNames: string[] = []): string {
   const known = knownNames.length
     ? `
 
@@ -183,8 +183,57 @@ function buildUserMessage(text: string, foodList: object[], knownNames: string[]
     : ""
   return `טקסט המשתמש: "${text}"${known}
 
-מסד נתוני המזון הזמין:
-${JSON.stringify(foodList, null, 2)}`
+מסד נתוני המזון הזמין — שורה לכל מזון, ערכים ל-100 גרם (0 בסוכר/שומן רווי = לא ידוע).
+עמודות: ${FOOD_TABLE_HEADER}
+${foodTable}`
+}
+
+// ── Food DB table for the prompt (cached per server instance) ───────────────
+// The whole Food table goes into every NLP prompt, so it's built once as a
+// compact pipe-separated table and reused for a few minutes.
+const FOOD_TABLE_HEADER = "id|name|aliases|kcal|protein|carbs|fat|fiber|sugar|satFat"
+const FOOD_CACHE_TTL_MS = 5 * 60 * 1000
+
+interface FoodCache {
+  builtAt:  number
+  foodById: Map<string, FoodRow>
+  table:    string
+}
+let foodCache: FoodCache | null = null
+
+const cell = (v: string) => v.replace(/[|\r\n]+/g, " ").trim()
+const n1 = (v: number) => String(Math.round(v * 10) / 10)
+
+async function loadFoodTable(): Promise<FoodCache> {
+  if (foodCache && Date.now() - foodCache.builtAt < FOOD_CACHE_TTL_MS) return foodCache
+  const foods = await db.food.findMany({
+    select: {
+      id: true,
+      name: true,
+      aliases: true,
+      caloriesPer100: true,
+      proteinPer100: true,
+      carbsPer100: true,
+      fatPer100: true,
+      fiberPer100: true,
+      sugarPer100: true,
+      saturatedFatPer100: true,
+    },
+  })
+  const table = foods.map((f) => {
+    let aliases: string[] = []
+    try {
+      const parsed: unknown = JSON.parse(f.aliases)
+      if (Array.isArray(parsed)) aliases = parsed.filter((a): a is string => typeof a === "string")
+    } catch {}
+    return [
+      f.id, cell(f.name), cell(aliases.join("/")),
+      n1(f.caloriesPer100), n1(f.proteinPer100), n1(f.carbsPer100), n1(f.fatPer100),
+      n1(f.fiberPer100), n1(f.sugarPer100), n1(f.saturatedFatPer100),
+    ].join("|")
+  }).join("\n")
+  foodCache = { builtAt: Date.now(), foodById: new Map(foods.map((f) => [f.id, f])), table }
+  return foodCache
 }
 
 // JSON extraction/repair is shared: sanitizeAndParseJson() in lib/ai.
@@ -226,99 +275,6 @@ function sanitizeDirectItems(rawItems: unknown[]) {
       }
     })
     .filter((item) => item.name.length > 0)
-}
-
-// ── Provider dispatch ────────────────────────────────────────────────────────
-
-async function callAnthropic(userMessage: string, apiKey: string, systemPrompt: string): Promise<string> {
-  // Bounded: one retry at most, each attempt aborted after the shared timeout.
-  const client = new Anthropic({ apiKey, timeout: AI_REQUEST_TIMEOUT_MS, maxRetries: 1 })
-  try {
-    const message = await client.messages.create({
-      model: "claude-haiku-4-5-20251001",
-      max_tokens: 8192,
-      system: systemPrompt,
-      messages: [{ role: "user", content: userMessage }],
-    })
-    const content = message.content[0]
-    if (content.type !== "text") throw new Error("Unexpected response type from Claude")
-    return content.text
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err)
-    if (msg.includes("401") || msg.includes("auth") || msg.includes("API key")) {
-      throw new Error("API_KEY_INVALID: מפתח Anthropic API לא תקין — בדוק את המפתח בדף ההגדרות")
-    }
-    throw err
-  }
-}
-
-async function callOpenAI(userMessage: string, apiKey: string, systemPrompt: string): Promise<string> {
-  const MAX_ATTEMPTS = 3
-  const RETRY_DELAY_MS = 1500
-  const deadline = Date.now() + AI_TOTAL_DEADLINE_MS
-  let lastStatus: number | string = 0
-  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-    const timeLeft = deadline - Date.now()
-    if (timeLeft < 3_000) break
-    let res: Response
-    try {
-      res = await fetchWithTimeout("https://api.openai.com/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify({
-          model: "gpt-4o-mini",
-          messages: [
-            { role: "system", content: systemPrompt },
-            { role: "user", content: userMessage },
-          ],
-          max_tokens: 8192,
-        }),
-      }, Math.min(AI_REQUEST_TIMEOUT_MS, timeLeft))
-    } catch (err) {
-      lastStatus = isAbortError(err) ? "timeout" : "network error"
-      break
-    }
-    if (res.ok) {
-      const data = await res.json()
-      return data.choices[0]?.message?.content ?? ""
-    }
-    if (res.status === 401) {
-      throw new Error("API_KEY_INVALID: מפתח OpenAI לא תקין — בדוק את המפתח בדף ההגדרות")
-    }
-    lastStatus = res.status
-    if ((res.status === 429 || res.status === 503) && attempt < MAX_ATTEMPTS
-        && deadline - Date.now() > RETRY_DELAY_MS + 3_000) {
-      console.warn(`[callOpenAI] attempt ${attempt} → ${res.status}, retrying in ${RETRY_DELAY_MS}ms`)
-      await new Promise((r) => setTimeout(r, RETRY_DELAY_MS))
-      continue
-    }
-    break
-  }
-  throw new Error(`OpenAI error: ${lastStatus}`)
-}
-
-// Delegates to the shared utility (header auth, 503/429 retry-backoff, model
-// fallback) and translates its auth error into this route's API_KEY_ protocol.
-async function callGemini(userMessage: string, apiKey: string, systemPrompt: string): Promise<string> {
-  try {
-    return await callGeminiShared(
-      apiKey,
-      [{ role: "user", parts: [{ text: userMessage }] }],
-      {
-        systemInstruction: { parts: [{ text: systemPrompt }] },
-        generationConfig: { maxOutputTokens: 8192, responseMimeType: "application/json" },
-      },
-    )
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err)
-    if (msg.includes("invalid or does not have access")) {
-      throw new Error("API_KEY_INVALID: מפתח Gemini לא תקין — בדוק את המפתח בדף ההגדרות")
-    }
-    throw err
-  }
 }
 
 // Units for which a DB match can be computed exactly from per-100 values
@@ -399,11 +355,12 @@ function sumTotals(items: Array<{ calories: number; protein: number; carbs: numb
   }
 }
 
-// Snapshot today's targets once the day has a logged meal. Best-effort: a
-// failure here must not turn a successful log write into an error.
+// Snapshot today's targets once the day has a logged meal (a single lookup
+// once today's row exists). Best-effort: a failure here must not turn a
+// successful log write into an error.
 async function snapshotToday(): Promise<void> {
   try {
-    await snapshotDayPlan(DEMO_USER_ID)
+    await ensureDayPlanSnapshot(DEMO_USER_ID)
   } catch (err) {
     console.error("[nutrition/log] snapshotDayPlan failed:", err instanceof Error ? err.message : "unknown error")
   }
@@ -512,65 +469,32 @@ export async function POST(request: Request) {
       )
     }
 
-    // ── Load food DB ──────────────────────────────────────────────────────
-    const foods = await db.food.findMany({
-      select: {
-        id: true,
-        name: true,
-        aliases: true,
-        caloriesPer100: true,
-        proteinPer100: true,
-        carbsPer100: true,
-        fatPer100: true,
-        fiberPer100: true,
-        sugarPer100: true,
-        saturatedFatPer100: true,
-      },
-    })
-    const foodById = new Map<string, FoodRow>(foods.map((f) => [f.id, f]))
-
-    const foodList = foods.map((f) => {
-      let aliases: string[] = []
-      try { aliases = JSON.parse(f.aliases) } catch {}
-      return {
-        id: f.id,
-        name: f.name,
-        aliases,
-        per100g: {
-          calories: f.caloriesPer100,
-          protein: f.proteinPer100,
-          carbs: f.carbsPer100,
-          fat: f.fatPer100,
-          fiber: f.fiberPer100,
-          sugar: f.sugarPer100,
-          saturatedFat: f.saturatedFatPer100,
-        },
-      }
-    })
+    // ── Load food DB (cached compact table) ──────────────────────────────
+    const { foodById, table: foodTable } = await loadFoodTable()
 
     const proteinFloorG = lowProteinMealThresholdG(weightKg)
-    const userMessage = buildUserMessage(text, foodList, knownItems.map((k) => k.name))
+    const userMessage = buildUserMessage(text, foodTable, knownItems.map((k) => k.name))
     const systemPrompt = settings?.vacationMode
       ? VACATION_SYSTEM_PROMPT
       : buildSystemPrompt(mealType, proteinFloorG)
 
     // ── Dispatch to chosen provider ───────────────────────────────────────
+    // Key errors (→ 400) and overload/timeout/network (→ 503) are typed by
+    // lib/ai and mapped in the outer catch via aiErrorResponse().
     let rawText: string
-    try {
-      if (provider === "openai") {
-        rawText = await callOpenAI(userMessage, apiKey, systemPrompt)
-      } else if (provider === "gemini") {
-        rawText = await callGemini(userMessage, apiKey, systemPrompt)
-      } else {
-        rawText = await callAnthropic(userMessage, apiKey, systemPrompt)
-      }
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err)
-      if (msg.startsWith("API_KEY_")) {
-        const display = msg.replace(/^API_KEY_[A-Z_]+:\s*/, "")
-        return NextResponse.json({ error: display }, { status: 400 })
-      }
-      throw err
+    if (provider === "openai") {
+      rawText = await callOpenAI({ apiKey, system: systemPrompt, user: userMessage })
+    } else if (provider === "gemini") {
+      rawText = await callGemini(
+        apiKey,
+        [{ role: "user", parts: [{ text: userMessage }] }],
+        {
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          generationConfig: { maxOutputTokens: 8192, responseMimeType: "application/json" },
+        },
+      )
+    } else {
+      rawText = await callAnthropic({ apiKey, system: systemPrompt, user: userMessage })
     }
 
     // ── Parse + validate JSON from response ───────────────────────────────
@@ -585,7 +509,11 @@ export async function POST(request: Request) {
       )
     }
 
-    if (!Array.isArray(parsed.items) || parsed.items.length === 0) {
+    // Saved-product chips only, nothing else to estimate: the model is told to
+    // leave those out of items, so an empty array is a valid answer — log the
+    // known items alone instead of rejecting the request.
+    const knownOnly = Array.isArray(parsed.items) && parsed.items.length === 0 && knownItems.length > 0
+    if (!knownOnly && (!Array.isArray(parsed.items) || parsed.items.length === 0)) {
       return NextResponse.json(
         { error: "לא זוהו פריטי מזון בטקסט — נסה לפרט יותר" },
         { status: 422 }
@@ -614,7 +542,7 @@ export async function POST(request: Request) {
     // didn't write an insight, silence is fine; no lecturing.
     const insight = typeof parsed.insight === "string" && parsed.insight.trim()
       ? parsed.insight.trim().slice(0, 300)
-      : settings?.vacationMode ? "" : computeFallbackInsight(items, mealType, proteinFloorG)
+      : settings?.vacationMode ? "" : computeFallbackInsight([...knownItems, ...items], mealType, proteinFloorG)
 
     // ── Save to DB ────────────────────────────────────────────────────────
     const log = await db.nutritionLog.create({
@@ -660,9 +588,8 @@ export async function POST(request: Request) {
     })
   } catch (err) {
     console.error("[POST /api/nutrition/log]", err instanceof Error ? err.message : "unknown error")
-    if (err instanceof AIUnavailableError) {
-      return NextResponse.json({ error: AI_UNAVAILABLE_MESSAGE }, { status: 503 })
-    }
+    const aiRes = aiErrorResponse(err)
+    if (aiRes) return aiRes
     return NextResponse.json({ error: "שגיאה בעיבוד הבקשה" }, { status: 500 })
   }
 }

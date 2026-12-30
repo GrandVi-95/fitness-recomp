@@ -6,6 +6,7 @@ import { useRestTimer } from "@/hooks/useRestTimer"
 import { useGymStore } from "@/store/gymStore"
 import { cn } from "@/lib/utils"
 import { groupIntoItems, itemStartIndices } from "@/lib/superset"
+import { playRestBeep } from "@/hooks/useRestBeep"
 
 // גיאומטריית טבעת SVG
 const R = 54
@@ -28,7 +29,8 @@ export default function RestTimerOverlay() {
     loggedSets,
   } = useGymStore()
 
-  // רטט עדין כשהטיימר מסתיים (נתמך בעיקר ב-Android Chrome)
+  // רטט עדין כשהטיימר מסתיים (Android) + צפצוף קצר (iOS — אין שם vibrate;
+  // ה-AudioContext נפתח בהקשה קודמת, ראה useRestBeepUnlock)
   const hasVibratedRef = useRef(false)
   useEffect(() => {
     if (isFinished && !hasVibratedRef.current) {
@@ -36,6 +38,7 @@ export default function RestTimerOverlay() {
       if (typeof navigator !== "undefined" && navigator.vibrate) {
         navigator.vibrate([200, 100, 200])
       }
+      playRestBeep()
     }
     if (!isFinished) hasVibratedRef.current = false
   }, [isFinished])
@@ -183,6 +186,7 @@ export default function RestTimerOverlay() {
       <div className="flex items-center gap-3 mb-6">
         <button
           onClick={() => adjustRestDuration(-15)}
+          aria-label="הפחת 15 שניות מנוחה"
           className="flex items-center gap-1 px-4 py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 active:bg-gray-300 text-sm font-medium text-gray-600 transition-colors"
         >
           <Minus size={14} /> 15 שנ&apos;
@@ -203,6 +207,7 @@ export default function RestTimerOverlay() {
 
         <button
           onClick={() => adjustRestDuration(30)}
+          aria-label="הוסף 30 שניות מנוחה"
           className="flex items-center gap-1 px-4 py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 active:bg-gray-300 text-sm font-medium text-gray-600 transition-colors"
         >
           <Plus size={14} /> 30 שנ&apos;

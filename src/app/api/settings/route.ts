@@ -20,7 +20,8 @@ import {
   resolveFatForBudget,
 } from "@/utils/nutrition-math"
 
-const DEMO_USER_ID = "demo-user"
+import { DEMO_USER_ID } from "@/lib/constants"
+import { resolveAutoProtein } from "@/lib/nutrition"
 
 const GENDERS = ["male", "female"] as const
 const AI_PROVIDERS = ["anthropic", "openai", "gemini"] as const
@@ -51,7 +52,7 @@ export async function GET() {
       targetCarbs:         t.base.carbs,
       latestWeight,
       trendWeight:         t.weightKg,
-      calculatedProtein:   t.weightKg ? Math.round(t.weightKg * 2.2) : null,
+      calculatedProtein:   t.weightKg ? resolveAutoProtein(t.weightKg, t.base.calories) : null,
       calculatedCalories:  t.weightKg ? t.base.calories : null,
       aiProvider:          s?.aiProvider         ?? "anthropic",
       aiApiKeySet:         !!(s?.aiApiKey),
@@ -153,7 +154,11 @@ export async function PUT(request: Request) {
               goal: normalizeGoal(v.goal ?? existing?.goal),
             })
           : (v.targetCalories ?? currentUser?.targetCalories ?? null)
-        const protein = effectiveAutoProtein ? Math.round(weight * 2.2) : (v.targetProtein ?? currentUser?.targetProtein ?? null)
+        // Auto protein is capped exactly as the resolver caps it (2.2 g/kg,
+        // reduced so protein + the fat floor fit the calorie target).
+        const protein = effectiveAutoProtein
+          ? (calories != null ? resolveAutoProtein(weight, calories) : null)
+          : (v.targetProtein ?? currentUser?.targetProtein ?? null)
         if (calories != null && protein != null) {
           const fat = resolveFatForBudget(calories, protein, weight)
           const { feasible, remainderKcal } = checkMacroFeasibility(calories, protein, fat)
@@ -175,9 +180,16 @@ export async function PUT(request: Request) {
     const creatineTurnedOn =
       v.creatineCalibrationActive === true &&
       !isCreatineCalibrationEffective(existing?.creatineCalibrationActive, existing?.creatineStartedAt)
+    // A saved key belongs to the provider it was entered for: switching
+    // provider without supplying a new key clears it, so the new provider's
+    // env key is used instead of sending (e.g.) an OpenAI key to Anthropic.
+    const providerChanged =
+      v.aiProvider !== undefined && v.aiProvider !== (existing?.aiProvider ?? "anthropic")
     const settingsData = {
       ...(v.aiProvider           !== undefined ? { aiProvider: v.aiProvider } : {}),
-      ...(v.aiApiKey             !== undefined ? { aiApiKey: v.aiApiKey ? encryptSecret(v.aiApiKey.trim()) : null } : {}),
+      ...(v.aiApiKey             !== undefined
+        ? { aiApiKey: v.aiApiKey ? encryptSecret(v.aiApiKey.trim()) : null }
+        : providerChanged ? { aiApiKey: null } : {}),
       ...(v.autoProteinGoal      !== undefined ? { autoProteinGoal: v.autoProteinGoal } : {}),
       ...(v.smartAlertsEnabled   !== undefined ? { smartAlertsEnabled: v.smartAlertsEnabled } : {}),
       ...(v.showWeeklySummary    !== undefined ? { showWeeklySummary: v.showWeeklySummary } : {}),

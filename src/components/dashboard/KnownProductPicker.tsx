@@ -64,7 +64,7 @@ export default function KnownProductPicker({ products, initialProductKey, onClos
       onClick={onClose}
     >
       <div
-        className="w-full max-w-sm max-h-[85vh] overflow-y-auto bg-white border border-gray-100 rounded-2xl p-4 space-y-3 shadow-[0_8px_30px_rgb(0,0,0,0.08)]"
+        className="w-full max-w-sm max-h-[85dvh] overflow-y-auto bg-white border border-gray-100 rounded-2xl p-4 space-y-3 shadow-[0_8px_30px_rgb(0,0,0,0.08)]"
         dir="rtl"
         onClick={(e) => e.stopPropagation()}
       >
@@ -83,7 +83,7 @@ export default function KnownProductPicker({ products, initialProductKey, onClos
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="חיפוש מוצר שמור…"
-                className="w-full bg-gray-50 border border-gray-200 rounded-xl ps-8 pe-3 py-2 text-sm focus:outline-none focus:border-[#007AFF]"
+                className="w-full bg-gray-50 border border-gray-200 rounded-xl ps-8 pe-3 py-2 text-base focus:outline-none focus:border-[#007AFF]"
                 autoFocus
               />
             </div>
@@ -142,7 +142,7 @@ export default function KnownProductPicker({ products, initialProductKey, onClos
               inputMode="decimal"
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
-              className="w-full bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-[#007AFF]"
+              className="w-full bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 text-base focus:outline-none focus:border-[#007AFF]"
               aria-label="כמות"
             />
             {mode === "servings" && selected.kind === "recipe" && (

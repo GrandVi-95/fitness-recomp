@@ -2,7 +2,7 @@ import { NextResponse } from "next/server"
 import { revalidatePath } from "next/cache"
 import { snapshotDayPlan } from "@/lib/targets-server"
 
-const DEMO_USER_ID = "demo-user"
+import { DEMO_USER_ID } from "@/lib/constants"
 
 /** PUT /api/nutrition/day-plan
  * Body: { isTrainingDay: boolean }

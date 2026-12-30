@@ -12,6 +12,8 @@ import {
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import RecipeCreator from "./RecipeCreator"
+import { apiJson, errorMessage } from "@/lib/apiFetch"
+import { useToast } from "@/components/ui/Toast"
 
 // ── Types ─────────────────────────────────────────────────────
 
@@ -55,6 +57,7 @@ function parsePct(val: string): number | null {
 // ── Component ─────────────────────────────────────────────────
 
 export default function RecipePanel({ selectedMeal, onLogSuccess }: Props) {
+  const { showToast } = useToast()
   const [open, setOpen] = useState(false)
 
   const [recipes,        setRecipes]        = useState<Recipe[]>([])
@@ -123,12 +126,13 @@ export default function RecipePanel({ selectedMeal, onLogSuccess }: Props) {
 
   // ── Delete a recipe ────────────────────────────────────────
   const handleDelete = async (recipe: Recipe) => {
+    if (!window.confirm(`למחוק את המתכון "${recipe.name}"?`)) return
     setDeletingId(recipe.id)
     try {
-      await fetch(`/api/recipes/${recipe.id}`, { method: "DELETE" })
+      await apiJson(`/api/recipes/${recipe.id}`, "DELETE")
       setRecipes((prev) => prev.filter((r) => r.id !== recipe.id))
-    } catch {
-      // silent fail
+    } catch (e) {
+      showToast({ title: "מחיקת המתכון נכשלה", subtitle: errorMessage(e), variant: "error" })
     } finally {
       setDeletingId(null)
     }
@@ -203,11 +207,12 @@ export default function RecipePanel({ selectedMeal, onLogSuccess }: Props) {
                       <div>
                         <p className="text-sm font-semibold text-gray-900">{recipe.name}</p>
                         <p className="text-[10px] text-gray-400 mt-0.5">
-                          סה"כ: {recipe.totalCalories} קק"ל · {recipe.totalProtein}ג' חלב'
+                          סה&quot;כ: {recipe.totalCalories} קק&quot;ל · {recipe.totalProtein}ג&apos; חלב&apos;
                         </p>
                       </div>
                       <button
                         onClick={() => handleDelete(recipe)}
+                        disabled={isDeleting}
                         className="p-1 rounded text-gray-300 hover:text-[#FF3B30] hover:bg-red-50 transition-colors shrink-0"
                         aria-label="מחק מתכון"
                       >
@@ -244,7 +249,7 @@ export default function RecipePanel({ selectedMeal, onLogSuccess }: Props) {
                         ) : (
                           <>
                             <span className="font-semibold">{def}%</span>
-                            <span className="text-gray-400">{defM.cal} קק"ל</span>
+                            <span className="text-gray-400">{defM.cal} קק&quot;ל</span>
                             <span className="text-[9px] text-amber-500/80">מנה סטנדרטית</span>
                           </>
                         )}
@@ -258,7 +263,7 @@ export default function RecipePanel({ selectedMeal, onLogSuccess }: Props) {
                       >
                         <>
                           <span className="font-semibold">50%</span>
-                          <span className="text-gray-400">{halfM.cal} קק"ל</span>
+                          <span className="text-gray-400">{halfM.cal} קק&quot;ל</span>
                           <span className="text-[9px] text-gray-400">חצי מנה</span>
                         </>
                       </button>
@@ -272,7 +277,7 @@ export default function RecipePanel({ selectedMeal, onLogSuccess }: Props) {
                             setCustomPctMap((m) => ({ ...m, [recipe.id]: e.target.value }))
                           }
                           placeholder="% / 1/8"
-                          className="w-full bg-white border border-gray-200 rounded-xl px-2 py-1.5 text-[10px] text-center text-gray-900 focus:outline-none focus:border-amber-400 placeholder:text-gray-300"
+                          className="w-full bg-white border border-gray-200 rounded-xl px-2 py-1.5 text-base text-center text-gray-900 focus:outline-none focus:border-amber-400 placeholder:text-gray-300"
                           dir="ltr"
                         />
                         <button
@@ -290,11 +295,11 @@ export default function RecipePanel({ selectedMeal, onLogSuccess }: Props) {
                       <p className="text-[10px] text-gray-400" dir="rtl">
                         {parsePct(customPctMap[recipe.id])!.toFixed(1)}% ={" "}
                         <span className="text-[#FF9500] font-semibold">
-                          {fracMacros(recipe, parsePct(customPctMap[recipe.id])!).cal} קק"ל
+                          {fracMacros(recipe, parsePct(customPctMap[recipe.id])!).cal} קק&quot;ל
                         </span>
                         {" · "}
                         <span className="text-[#007AFF] font-semibold">
-                          {fracMacros(recipe, parsePct(customPctMap[recipe.id])!).prot}ג' ח'
+                          {fracMacros(recipe, parsePct(customPctMap[recipe.id])!).prot}ג&apos; ח&apos;
                         </span>
                       </p>
                     )}

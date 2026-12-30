@@ -1,12 +1,13 @@
 "use client"
 
-import { useState, useEffect, useCallback, useRef } from "react"
+import { useState, useEffect } from "react"
 import {
   X, Plus, ChevronUp, ChevronDown, Trash2, Save,
   Loader2, Search, CheckCircle2, Dumbbell, Link2, Unlink,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { groupIntoItems } from "@/lib/superset"
+import { apiFetch } from "@/lib/apiFetch"
 
 // ─────────────────────────────────────────────────────────
 // Types
@@ -87,23 +88,31 @@ function ExerciseSearch({ onSelect }: { onSelect: (ex: ExerciseResult) => void }
   const [creating, setCreating] = useState(false)
   const [newMuscle, setNewMuscle] = useState("other")
   const [createError, setCreateError] = useState(false)
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-
-  const search = useCallback((query: string) => {
-    setLoading(true)
-    fetch(`/api/exercises?q=${encodeURIComponent(query)}`)
-      .then((r) => r.json())
-      .then((d) => setResults(d.exercises ?? []))
-      .catch(() => setResults([]))
-      .finally(() => setLoading(false))
-  }, [])
-
-  // Initial load (show all exercises) + debounced search
-  useEffect(() => { search("") }, [search])
+  // Debounced search — also does the initial load (q = "" → all exercises,
+  // no delay). Each new query / unmount clears the pending timer and aborts
+  // the in-flight request, so a slow stale response can never overwrite
+  // newer results.
   useEffect(() => {
-    if (timerRef.current) clearTimeout(timerRef.current)
-    timerRef.current = setTimeout(() => search(q), 300)
-  }, [q, search])
+    const controller = new AbortController()
+    const timer = setTimeout(() => {
+      setLoading(true)
+      apiFetch<{ exercises?: ExerciseResult[] }>(
+        `/api/exercises?q=${encodeURIComponent(q)}`,
+        { signal: controller.signal },
+      )
+        .then((d) => setResults(d?.exercises ?? []))
+        .catch(() => {
+          if (!controller.signal.aborted) setResults([])
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setLoading(false)
+        })
+    }, q ? 300 : 0)
+    return () => {
+      clearTimeout(timer)
+      controller.abort()
+    }
+  }, [q])
 
   const trimmed = q.trim()
   const exactMatch = results.some((r) => r.name.toLowerCase() === trimmed.toLowerCase())
@@ -138,7 +147,7 @@ function ExerciseSearch({ onSelect }: { onSelect: (ex: ExerciseResult) => void }
           value={q}
           onChange={(e) => setQ(e.target.value)}
           placeholder="חפש או הקלד שם תרגיל חדש..."
-          className="flex-1 bg-transparent text-sm text-gray-900 placeholder:text-gray-300 focus:outline-none"
+          className="flex-1 bg-transparent text-base text-gray-900 placeholder:text-gray-300 focus:outline-none"
           autoFocus
         />
         {loading && <Loader2 size={12} className="animate-spin text-gray-300 shrink-0" />}
@@ -177,7 +186,7 @@ function ExerciseSearch({ onSelect }: { onSelect: (ex: ExerciseResult) => void }
             value={newMuscle}
             onChange={(e) => setNewMuscle(e.target.value)}
             onClick={(e) => e.stopPropagation()}
-            className="bg-white border border-gray-200 rounded-full px-2 py-1 text-xs text-gray-700 focus:outline-none focus:border-[#007AFF] shrink-0"
+            className="bg-white border border-gray-200 rounded-full px-2 py-1 text-base text-gray-700 focus:outline-none focus:border-[#007AFF] shrink-0"
           >
             {MUSCLE_OPTIONS.map((m) => (
               <option key={m.value} value={m.value}>{m.label}</option>
@@ -264,7 +273,7 @@ function ExerciseRow({
               value={ex.targetSets}
               min={1} max={20}
               onChange={(e) => onUpdate({ targetSets: Math.max(1, parseInt(e.target.value) || 1) })}
-              className="w-full bg-white border border-gray-200 rounded-xl px-2 py-1.5 text-sm text-center font-bold text-gray-900 focus:outline-none focus:border-[#007AFF]"
+              className="w-full bg-white border border-gray-200 rounded-xl px-2 py-1.5 text-base text-center font-bold text-gray-900 focus:outline-none focus:border-[#007AFF]"
             />
           </div>
           <div className="space-y-1">
@@ -274,7 +283,7 @@ function ExerciseRow({
               value={ex.targetReps}
               placeholder="8-12"
               onChange={(e) => onUpdate({ targetReps: e.target.value })}
-              className="w-full bg-white border border-gray-200 rounded-xl px-2 py-1.5 text-sm text-center font-bold text-gray-900 focus:outline-none focus:border-[#007AFF]"
+              className="w-full bg-white border border-gray-200 rounded-xl px-2 py-1.5 text-base text-center font-bold text-gray-900 focus:outline-none focus:border-[#007AFF]"
             />
           </div>
           <div className="space-y-1">
@@ -284,7 +293,7 @@ function ExerciseRow({
               value={ex.restSeconds}
               min={15} max={600} step={15}
               onChange={(e) => onUpdate({ restSeconds: Math.max(15, parseInt(e.target.value) || 90) })}
-              className="w-full bg-white border border-gray-200 rounded-xl px-2 py-1.5 text-sm text-center font-bold text-gray-900 focus:outline-none focus:border-[#007AFF]"
+              className="w-full bg-white border border-gray-200 rounded-xl px-2 py-1.5 text-base text-center font-bold text-gray-900 focus:outline-none focus:border-[#007AFF]"
             />
           </div>
         </div>
@@ -314,6 +323,9 @@ export default function WorkoutEditor({ planId, onClose, onSaved }: WorkoutEdito
   const [saving, setSaving]         = useState(false)
   const [loadError, setLoadError]   = useState(false)
   const [savedOk, setSavedOk]       = useState(false)
+  // Id of a plan created by an earlier save attempt whose follow-up PUT
+  // failed — reused on retry so a retry never creates a duplicate plan.
+  const [createdPlanId, setCreatedPlanId] = useState<string | null>(null)
 
   // ── Load existing plan ──────────────────────────────────
   useEffect(() => {
@@ -507,13 +519,22 @@ export default function WorkoutEditor({ planId, onClose, onSaved }: WorkoutEdito
     try {
       let res: Response
       if (isNew) {
-        // Create plan, then update with workouts
-        const createRes = await fetch("/api/workouts/plans", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name: payload.name, splitType: payload.splitType }),
-        })
-        const { planId: newId } = await createRes.json()
+        // Create plan (once), then update with workouts
+        let newId = createdPlanId
+        if (!newId) {
+          const createRes = await fetch("/api/workouts/plans", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: payload.name, splitType: payload.splitType }),
+          })
+          const created = await createRes.json().catch(() => ({}))
+          if (!createRes.ok || typeof created.planId !== "string") {
+            alert(created.error ? `שגיאה ביצירת התוכנית — ${created.error}` : "שגיאה ביצירת התוכנית — אנא נסה שוב")
+            return
+          }
+          newId = created.planId as string
+          setCreatedPlanId(newId)
+        }
         res = await fetch(`/api/workouts/plans/${newId}`, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
@@ -572,7 +593,7 @@ export default function WorkoutEditor({ planId, onClose, onSaved }: WorkoutEdito
           <select
             value={splitType}
             onChange={(e) => setSplitType(e.target.value)}
-            className="bg-gray-100 border-none rounded-full px-3 py-1.5 text-xs font-medium text-gray-700 focus:outline-none focus:ring-2 focus:ring-[#007AFF]"
+            className="bg-gray-100 border-none rounded-full px-3 py-1.5 text-base font-medium text-gray-700 focus:outline-none focus:ring-2 focus:ring-[#007AFF]"
           >
             {SPLIT_TYPES.map((s) => <option key={s} value={s}>{s}</option>)}
           </select>
@@ -640,7 +661,7 @@ export default function WorkoutEditor({ planId, onClose, onSaved }: WorkoutEdito
                   type="text"
                   value={activeDay.name}
                   onChange={(e) => updateDay(activeDay._key, { name: e.target.value })}
-                  className="w-full bg-white border border-gray-200 rounded-2xl px-3 py-2.5 text-sm font-bold text-gray-900 shadow-[0_2px_10px_rgb(0,0,0,0.03)] focus:outline-none focus:border-[#007AFF]"
+                  className="w-full bg-white border border-gray-200 rounded-2xl px-3 py-2.5 text-base font-bold text-gray-900 shadow-[0_2px_10px_rgb(0,0,0,0.03)] focus:outline-none focus:border-[#007AFF]"
                 />
               </div>
               <div className="space-y-1">
@@ -648,7 +669,7 @@ export default function WorkoutEditor({ planId, onClose, onSaved }: WorkoutEdito
                 <select
                   value={activeDay.dayLabel}
                   onChange={(e) => updateDay(activeDay._key, { dayLabel: e.target.value })}
-                  className="bg-white border border-gray-200 rounded-2xl px-3 py-2.5 text-sm font-bold text-gray-900 shadow-[0_2px_10px_rgb(0,0,0,0.03)] focus:outline-none focus:border-[#007AFF] h-[42px]"
+                  className="bg-white border border-gray-200 rounded-2xl px-3 py-2.5 text-base font-bold text-gray-900 shadow-[0_2px_10px_rgb(0,0,0,0.03)] focus:outline-none focus:border-[#007AFF] h-[42px]"
                 >
                   {DAY_LABELS.map((l) => <option key={l} value={l}>{l}</option>)}
                 </select>

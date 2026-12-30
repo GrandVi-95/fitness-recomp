@@ -3,33 +3,35 @@ import { db } from "@/lib/db"
 import { HOME_WORKOUTS } from "@/lib/homeWorkouts"
 import { APP_TIME_ZONE } from "@/lib/time"
 
-// TODO: replace with real auth session user ID
-const DEMO_USER_ID = "demo-user"
+import { DEMO_USER_ID } from "@/lib/constants"
+import { autoCloseStaleSessionsSafe } from "@/lib/gym-server"
 
 /**
- * Idempotent lazy seed: if the active plan has no home workouts yet, create the
- * three home alternatives (A/B/C) with their own dedicated Exercise rows.
- * Exercises upsert by unique name, workouts are checked by dayLabel.
+ * One-time lazy seed: if the active plan has NEVER had a home workout (live
+ * or archived), create the three home alternatives (A/B/C) with their own
+ * dedicated Exercise rows. Exercises upsert by unique name.
+ *
+ * Seeded once per plan, not "whenever a dayLabel is missing": a home workout
+ * the user removed in the plan editor must stay removed. The editor's PUT
+ * archives removed home workouts (never hard-deletes them), so an archived
+ * row remains as the "already seeded" marker.
  *
  * Concurrency-safe: runs in one transaction that first takes a per-plan
- * advisory lock, then RE-CHECKS the existing dayLabels inside the lock — two
- * concurrent GETs can no longer both see "missing" and create duplicates.
+ * advisory lock, then RE-CHECKS inside the lock — two concurrent GETs can't
+ * both seed.
  */
-async function ensureHomeWorkouts(planId: string, existingDayLabels: Set<string>) {
-  // Cheap pre-check outside the lock — the common case is "nothing to do".
-  if (HOME_WORKOUTS.every((t) => existingDayLabels.has(t.dayLabel))) return false
+async function ensureHomeWorkouts(planId: string, hasLiveHomeWorkout: boolean) {
+  // Cheap pre-checks outside the lock — the common case is "nothing to do".
+  if (hasLiveHomeWorkout) return false
+  if (await db.workout.count({ where: { planId, environment: "home" } }) > 0) return false
 
   return db.$transaction(
     async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${planId}))`
 
-      const current = await tx.workout.findMany({
-        where: { planId, archivedAt: null },
-        select: { dayLabel: true },
-      })
-      const labels = new Set(current.map((w) => w.dayLabel))
-      const missing = HOME_WORKOUTS.filter((t) => !labels.has(t.dayLabel))
-      if (missing.length === 0) return false
+      const everHadHome = await tx.workout.count({ where: { planId, environment: "home" } })
+      if (everHadHome > 0) return false
+      const missing = HOME_WORKOUTS
 
       // Base new home workouts' order after the current maximum
       const maxOrder = await tx.workout.aggregate({
@@ -108,6 +110,7 @@ const planInclude = {
  */
 export async function GET() {
   try {
+    await autoCloseStaleSessionsSafe(DEMO_USER_ID)
     let plan = await db.workoutPlan.findFirst({
       where: { userId: DEMO_USER_ID, isActive: true, archivedAt: null },
       include: planInclude,
@@ -117,10 +120,10 @@ export async function GET() {
       return NextResponse.json({ workouts: [], planName: null })
     }
 
-    // Lazy-seed home alternatives once, then re-fetch to include them
+    // Lazy-seed home alternatives once per plan, then re-fetch to include them
     const seeded = await ensureHomeWorkouts(
       plan.id,
-      new Set(plan.workouts.map((w) => w.dayLabel)),
+      plan.workouts.some((w) => w.environment === "home"),
     )
     if (seeded) {
       plan = await db.workoutPlan.findFirst({

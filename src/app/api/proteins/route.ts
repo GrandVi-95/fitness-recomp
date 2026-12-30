@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { db } from "@/lib/db"
 import { num, optNum, readJsonBody, str, ValidationError } from "@/lib/validate"
 
-const DEMO_USER_ID = "demo-user"
+import { DEMO_USER_ID } from "@/lib/constants"
 
 /** GET /api/proteins — list all saved protein powders */
 export async function GET() {

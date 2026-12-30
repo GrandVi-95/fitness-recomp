@@ -49,6 +49,7 @@ export default function FinishModal() {
   const [summary, setSummary] = useState<FinishSummary | null>(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [confirmExit, setConfirmExit] = useState(false)
 
   // Local totals (shown while saving)
   const localWorkingSets = Object.values(loggedSets)
@@ -69,11 +70,13 @@ export default function FinishModal() {
 
     try {
       // Make sure every logged set reached the server first (in-flight
-      // writes + offline queue). Sets still pending will sync later — the
-      // server accepts late sets for a finished session.
+      // writes + offline queue). Sets still pending stay queued and are
+      // retried in the background (installPendingSetSync in gymStore: on
+      // reconnect / app reopen) — the server accepts late sets for a
+      // finished session.
       const stillPending = await drainSync()
       if (stillPending > 0) {
-        setError(`${stillPending} סטים עדיין ממתינים לסנכרון — הם יישלחו כשהחיבור יחזור.`)
+        setError(`${stillPending} סטים עדיין ממתינים לסנכרון — הם יישלחו אוטומטית כשהחיבור יחזור (כל עוד האפליקציה פתוחה או נפתחת שוב).`)
       }
       // fatigueLevel is sent only if the user actually picked one (else null).
       const res = await fetch(`/api/gym/sessions/${sessionId}/finish`, {
@@ -86,7 +89,7 @@ export default function FinishModal() {
       const data: FinishSummary = await res.json()
       setSummary(data)
     } catch {
-      setError("שמירה נכשלה — הסטים שלך נשמרו ויסונכרנו בקרוב.")
+      setError("שמירת סיום האימון נכשלה — נסה שוב. סטים שכבר נרשמו לא נמחקו (סטים שלא סונכרנו יישלחו אוטומטית כשהחיבור יחזור).")
     } finally {
       setSaving(false)
     }
@@ -209,12 +212,45 @@ export default function FinishModal() {
           </button>
         )}
 
-        <button
-          onClick={handleDone}
-          className="text-sm text-gray-400 hover:text-gray-600 py-2 transition-colors"
-        >
-          {summary ? "סגור" : "דלג ומחק אימון"}
-        </button>
+        {summary ? (
+          <button
+            onClick={handleDone}
+            className="text-sm text-gray-400 hover:text-gray-600 py-2 transition-colors"
+          >
+            סגור
+          </button>
+        ) : confirmExit ? (
+          /* No DELETE endpoint exists for sessions — exiting only clears the
+             local screen. Sets already logged stay on the server (and queued
+             ones keep syncing); the session just isn't marked complete. */
+          <div className="w-full bg-white rounded-2xl shadow-[0_4px_16px_rgb(0,0,0,0.04)] p-4 text-center space-y-3" role="alertdialog" aria-label="אישור יציאה בלי לשמור">
+            <p className="text-sm text-gray-700">
+              לצאת בלי לסיים את האימון? הסטים שכבר נרשמו יישמרו, אבל האימון לא יסומן כהושלם ולא יחושב לו סיכום.
+            </p>
+            <div className="flex gap-2">
+              <button
+                onClick={() => setConfirmExit(false)}
+                className="flex-1 py-2.5 rounded-xl bg-gray-100 text-sm font-semibold text-gray-600"
+              >
+                ביטול
+              </button>
+              <button
+                onClick={handleDone}
+                className="flex-1 py-2.5 rounded-xl bg-[#FF3B30] text-sm font-semibold text-white"
+              >
+                צא בלי לשמור
+              </button>
+            </div>
+          </div>
+        ) : (
+          <button
+            onClick={() => setConfirmExit(true)}
+            disabled={saving}
+            className="text-sm text-gray-400 hover:text-gray-600 py-2 transition-colors disabled:opacity-40"
+          >
+            צא בלי לסיים אימון
+          </button>
+        )}
       </div>
     </div>
   )

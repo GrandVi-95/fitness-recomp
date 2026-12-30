@@ -3,7 +3,8 @@ import { revalidatePath } from "next/cache"
 import { db } from "@/lib/db"
 import { syncStoredTargets } from "@/lib/targets-server"
 
-const DEMO_USER_ID = "demo-user"
+import { DEMO_USER_ID } from "@/lib/constants"
+import { readJsonBody, ValidationError } from "@/lib/validate"
 
 /** GET /api/metrics
  * Returns the user's weight history (last 30 entries) + goal data.
@@ -57,7 +58,19 @@ export async function GET() {
  */
 export async function POST(request: Request) {
   try {
-    const { weightKg, bodyFatPct, waistCm } = await request.json()
+    let parsed: unknown
+    try {
+      parsed = await readJsonBody(request, 2_000)
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        return NextResponse.json({ error: "בקשה לא תקינה" }, { status: 400 })
+      }
+      throw err
+    }
+    if (!parsed || typeof parsed !== "object") {
+      return NextResponse.json({ error: "בקשה לא תקינה" }, { status: 400 })
+    }
+    const { weightKg, bodyFatPct, waistCm } = parsed as Record<string, unknown>
 
     if (typeof weightKg !== "number" || !Number.isFinite(weightKg) || weightKg < 30 || weightKg > 300) {
       return NextResponse.json({ error: "משקל לא תקין" }, { status: 400 })

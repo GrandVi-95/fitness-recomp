@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server"
-import { getTodayNutrition } from "@/lib/nutrition-server"
+import { deleteStalePlannedLogs, getTodayNutrition } from "@/lib/nutrition-server"
 import { resolveTargets } from "@/lib/targets-server"
 
-const DEMO_USER_ID = "demo-user"
+import { DEMO_USER_ID } from "@/lib/constants"
 
 /** GET /api/nutrition/today
  * Today's nutrition logs grouped by meal type, aggregated macros, and the
@@ -10,6 +10,8 @@ const DEMO_USER_ID = "demo-user"
  */
 export async function GET() {
   try {
+    // Opportunistic cleanup: yesterday's unconfirmed planned meals expire.
+    await deleteStalePlannedLogs(DEMO_USER_ID)
     const [{ totals, byMealType, planned, plannedTotals }, t] = await Promise.all([
       getTodayNutrition(DEMO_USER_ID),
       resolveTargets(DEMO_USER_ID),

@@ -1,18 +1,20 @@
 import { NextRequest, NextResponse } from "next/server"
-import Anthropic from "@anthropic-ai/sdk"
 import { db } from "@/lib/db"
-import { callGemini,
+import { aiErrorResponse,
+  callAnthropic,
+  callGemini,
+  callOpenAI,
   checkAiRateLimit,
-  fetchWithTimeout,
   requestErrorResponse,
   resolveProviderKey,
   stripMarkdownFences,
-  AI_REQUEST_TIMEOUT_MS,
   MAX_FOOD_TEXT_CHARS,
-  TEXT_BODY_MAX_BYTES, AIUnavailableError, AI_UNAVAILABLE_MESSAGE } from "@/lib/ai"
+  TEXT_BODY_MAX_BYTES } from "@/lib/ai"
+import { DEMO_USER_ID } from "@/lib/constants"
 import { num, readJsonBody, ValidationError } from "@/lib/validate"
 
-const DEMO_USER_ID = "demo-user"
+// AI call: model fallback/retries can take up to AI_TOTAL_DEADLINE_MS (50 s).
+export const maxDuration = 60
 
 const DIET_LABELS: Record<string, string> = {
   vegetarian:  "צמחוני",
@@ -250,44 +252,6 @@ function flatToNestedSuggestion(raw: unknown): string {
   return JSON.stringify({ meals, warning: optText(flat.warning, 300) })
 }
 
-// ── Provider dispatch ────────────────────────────────────────────────────────
-
-async function callAnthropic(prompt: string, apiKey: string): Promise<string> {
-  // Bounded: one retry at most, each attempt aborted after the shared timeout.
-  const client = new Anthropic({ apiKey, timeout: AI_REQUEST_TIMEOUT_MS, maxRetries: 1 })
-  const message = await client.messages.create({
-    model: "claude-haiku-4-5-20251001",
-    max_tokens: 8192,
-    temperature: 0.1,
-    system: SYSTEM_PROMPT,
-    messages: [{ role: "user", content: prompt }],
-  })
-  const content = message.content[0]
-  if (content.type !== "text") throw new Error("Unexpected response type from Anthropic")
-  return content.text.trim()
-}
-
-async function callOpenAI(prompt: string, apiKey: string): Promise<string> {
-  const res = await fetchWithTimeout("https://api.openai.com/v1/chat/completions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify({
-      model: "gpt-4o-mini",
-      messages: [
-        { role: "system", content: SYSTEM_PROMPT },
-        { role: "user", content: prompt },
-      ],
-      max_tokens: 8192,
-      temperature: 0.1,
-      response_format: { type: "json_object" },
-    }),
-  })
-  if (res.status === 401) throw new Error("OpenAI API key is invalid")
-  if (!res.ok) throw new Error(`OpenAI ${res.status}`)
-  const data = await res.json()
-  return (data.choices[0]?.message?.content ?? "").trim()
-}
-
 // ── Route handler ─────────────────────────────────────────────────────────────
 
 const MEAL_TYPES = Object.keys(MEAL_TYPE_LABELS)
@@ -385,7 +349,9 @@ export async function POST(request: NextRequest) {
 
     let suggestion: string
     if (provider === "openai") {
-      suggestion = await callOpenAI(prompt, apiKey)
+      suggestion = await callOpenAI({
+        apiKey, system: SYSTEM_PROMPT, user: prompt, temperature: 0.1, jsonMode: true,
+      })
     } else if (provider === "gemini") {
       suggestion = await callGemini(
         apiKey,
@@ -393,7 +359,7 @@ export async function POST(request: NextRequest) {
         { systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] } },
       )
     } else {
-      suggestion = await callAnthropic(prompt, apiKey)
+      suggestion = await callAnthropic({ apiKey, system: SYSTEM_PROMPT, user: prompt, temperature: 0.1 })
     }
 
     let nested: string
@@ -413,9 +379,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ suggestion: nested })
   } catch (err) {
     console.error("[POST /api/ai/suggest-meal]", err instanceof Error ? err.message : "unknown error")
-    if (err instanceof AIUnavailableError) {
-      return NextResponse.json({ error: AI_UNAVAILABLE_MESSAGE }, { status: 503 })
-    }
+    const aiRes = aiErrorResponse(err)
+    if (aiRes) return aiRes
     return NextResponse.json({ error: "שגיאה בהצעת הארוחה — נסה שוב" }, { status: 500 })
   }
 }

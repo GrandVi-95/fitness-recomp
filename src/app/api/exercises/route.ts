@@ -50,8 +50,12 @@ export async function POST(request: NextRequest) {
     })
     if (existing) return NextResponse.json({ exercise: existing })
 
-    const exercise = await db.exercise.create({
-      data: {
+    // Upsert (Exercise.name is @unique): a concurrent create of the same
+    // name returns the existing row instead of failing with P2002.
+    const exercise = await db.exercise.upsert({
+      where: { name },
+      update: {},
+      create: {
         name,
         primaryMuscle: body.primaryMuscle ?? "other",
         equipment: body.equipment ?? "barbell",

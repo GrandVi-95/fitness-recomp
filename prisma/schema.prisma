@@ -116,6 +116,9 @@ model Exercise {
   // weight_reps (default) | reps_only (bodyweight — weight optional) |
   // duration (isometric holds — logged as seconds, not weight×reps)
   trackingType     String  @default("weight_reps")
+  // User-set weight jump for this machine/exercise (kg). null = learned from
+  // logged weights, else the equipment default (see lib/training.ts).
+  loadStepKg       Float?
 
   workoutExercises WorkoutExercise[]
   setLogs          SetLog[]
@@ -157,6 +160,8 @@ model Workout {
   plan      WorkoutPlan       @relation(fields: [planId], references: [id], onDelete: Cascade)
   exercises WorkoutExercise[]
   sessions  WorkoutSession[]
+
+  @@index([planId])
 }
 
 model WorkoutExercise {
@@ -174,6 +179,8 @@ model WorkoutExercise {
 
   workout  Workout  @relation(fields: [workoutId], references: [id], onDelete: Cascade)
   exercise Exercise @relation(fields: [exerciseId], references: [id])
+
+  @@index([workoutId])
 }
 
 // ─────────────────────────────────────────────
@@ -289,6 +296,8 @@ model NutritionFoodItem {
 
   log  NutritionLog @relation(fields: [logId], references: [id], onDelete: Cascade)
   food Food?        @relation(fields: [foodId], references: [id])
+
+  @@index([logId])
 }
 
 // ─────────────────────────────────────────────

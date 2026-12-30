@@ -7,10 +7,12 @@ import { callGemini,
   roundFoodItem,
   sanitizeAndParseJson,
   validateAiItems,
-  IMAGE_BODY_MAX_BYTES, AIUnavailableError, AI_UNAVAILABLE_MESSAGE } from "@/lib/ai"
+  IMAGE_BODY_MAX_BYTES, aiErrorResponse } from "@/lib/ai"
+import { DEMO_USER_ID } from "@/lib/constants"
 import { readJsonBody, ValidationError } from "@/lib/validate"
 
-const DEMO_USER_ID = "demo-user"
+// AI call: model fallback/retries can take up to AI_TOTAL_DEADLINE_MS (50 s).
+export const maxDuration = 60
 
 // PRIVACY: Image buffer is transient and not stored on disk or DB
 
@@ -36,7 +38,7 @@ const ANALYZE_PROMPT =
   '"calorieRange": { "low": number, "high": number }, "insight": "one short Hebrew sentence per the rule above" }.'
 
 const ALLOWED_MIME = ["image/jpeg", "image/jpg", "image/png", "image/webp"]
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024
+const MAX_IMAGE_BYTES = 3 * 1024 * 1024
 
 /** Low/high total-calorie range — optional; dropped (null) when implausible. */
 function parseCalorieRange(raw: unknown, totalCalories: number): { low: number; high: number } | null {
@@ -93,10 +95,10 @@ export async function POST(request: NextRequest) {
     }
 
     const base64Data = imageBase64.replace(/^data:[^;]+;base64,/, "")
-    // base64 string length × 0.75 ≈ binary byte size; enforce 5 MB limit
+    // base64 string length × 0.75 ≈ binary byte size; enforce 3 MB limit (≈4 MB base64 = the body cap)
     if (base64Data.length * 0.75 > MAX_IMAGE_BYTES) {
       return NextResponse.json(
-        { error: "התמונה גדולה מדי — גודל מקסימלי 5MB" },
+        { error: "התמונה גדולה מדי — גודל מקסימלי 3MB" },
         { status: 413 },
       )
     }
@@ -164,9 +166,8 @@ export async function POST(request: NextRequest) {
     })
   } catch (err) {
     console.error("[POST /api/ai/analyze-image]", err instanceof Error ? err.message : "unknown error")
-    if (err instanceof AIUnavailableError) {
-      return NextResponse.json({ error: AI_UNAVAILABLE_MESSAGE }, { status: 503 })
-    }
+    const aiRes = aiErrorResponse(err)
+    if (aiRes) return aiRes
     return NextResponse.json({ error: "שגיאה בניתוח התמונה — נסה שוב" }, { status: 500 })
   }
 }

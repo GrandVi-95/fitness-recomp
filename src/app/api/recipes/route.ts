@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { db } from "@/lib/db"
 import { num, optNum, optStr, readJsonBody, str, ValidationError } from "@/lib/validate"
 
-const DEMO_USER_ID = "demo-user"
+import { DEMO_USER_ID } from "@/lib/constants"
 
 const RECIPE_BODY_MAX_BYTES = 16 * 1024
 const MAX_INGREDIENTS_CHARS = 4000

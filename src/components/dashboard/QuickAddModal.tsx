@@ -193,7 +193,7 @@ export default function QuickAddModal({ mealType, remaining, onClose, onLogged }
   }
 
   const inputCls =
-    "w-full bg-gray-50 border border-gray-200 rounded-xl px-2.5 py-2 text-sm text-gray-900 focus:outline-none focus:border-[#007AFF]"
+    "w-full bg-gray-50 border border-gray-200 rounded-xl px-2.5 py-2 text-base text-gray-900 focus:outline-none focus:border-[#007AFF]"
 
   return (
     <div
@@ -201,7 +201,7 @@ export default function QuickAddModal({ mealType, remaining, onClose, onLogged }
       onClick={onClose}
     >
       <div
-        className="w-full max-w-sm max-h-[90vh] overflow-y-auto bg-white border border-gray-100 rounded-2xl p-4 space-y-3.5 shadow-[0_8px_30px_rgb(0,0,0,0.08)]"
+        className="w-full max-w-sm max-h-[90dvh] overflow-y-auto bg-white border border-gray-100 rounded-2xl p-4 space-y-3.5 shadow-[0_8px_30px_rgb(0,0,0,0.08)]"
         dir="rtl"
         onClick={(e) => e.stopPropagation()}
       >
@@ -252,7 +252,7 @@ export default function QuickAddModal({ mealType, remaining, onClose, onLogged }
               maxLength={20000}
               rows={6}
               placeholder="הדבק כאן את התשובה מ-ChatGPT…"
-              className={cn(inputCls, "resize-none text-xs leading-relaxed")}
+              className={cn(inputCls, "resize-none leading-relaxed")}
               autoFocus
             />
             <div className="flex gap-2">

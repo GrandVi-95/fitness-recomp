@@ -108,7 +108,7 @@ export default function ShakeModal({ mealType, onClose, onLogged, onScanLabel }:
       onClick={onClose}
     >
       <div
-        className="w-full max-w-sm bg-white border border-gray-100 rounded-2xl p-4 space-y-3.5 shadow-[0_8px_30px_rgb(0,0,0,0.08)]"
+        className="w-full max-w-sm max-h-[90dvh] overflow-y-auto bg-white border border-gray-100 rounded-2xl p-4 space-y-3.5 shadow-[0_8px_30px_rgb(0,0,0,0.08)]"
         dir="rtl"
         onClick={(e) => e.stopPropagation()}
       >
@@ -152,7 +152,7 @@ export default function ShakeModal({ mealType, onClose, onLogged, onScanLabel }:
               <select
                 value={proteinId}
                 onChange={(e) => setProteinId(e.target.value)}
-                className="w-full bg-gray-50 border border-gray-200 rounded-2xl px-3 py-2.5 text-sm text-gray-900 focus:outline-none focus:border-violet-400 transition-colors"
+                className="w-full bg-gray-50 border border-gray-200 rounded-2xl px-3 py-2.5 text-base text-gray-900 focus:outline-none focus:border-violet-400 transition-colors"
               >
                 {proteins.map((p) => (
                   <option key={p.id} value={p.id}>{p.name}</option>
@@ -166,7 +166,7 @@ export default function ShakeModal({ mealType, onClose, onLogged, onScanLabel }:
               <select
                 value={liquidId}
                 onChange={(e) => setLiquidId(e.target.value)}
-                className="w-full bg-gray-50 border border-gray-200 rounded-2xl px-3 py-2.5 text-sm text-gray-900 focus:outline-none focus:border-violet-400 transition-colors"
+                className="w-full bg-gray-50 border border-gray-200 rounded-2xl px-3 py-2.5 text-base text-gray-900 focus:outline-none focus:border-violet-400 transition-colors"
               >
                 {Object.values(LIQUID_PRESETS).map((l) => (
                   <option key={l.id} value={l.id}>{l.name}</option>
@@ -184,7 +184,7 @@ export default function ShakeModal({ mealType, onClose, onLogged, onScanLabel }:
                 min={0.5}
                 max={5}
                 step={0.5}
-                className="w-full bg-gray-50 border border-gray-200 rounded-2xl px-3 py-2.5 text-sm text-center font-bold text-gray-900 focus:outline-none focus:border-violet-400 transition-colors"
+                className="w-full bg-gray-50 border border-gray-200 rounded-2xl px-3 py-2.5 text-base text-center font-bold text-gray-900 focus:outline-none focus:border-violet-400 transition-colors"
               />
             </div>
 

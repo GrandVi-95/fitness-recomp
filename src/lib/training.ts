@@ -2,7 +2,7 @@
 // Pure (no DB access) — shared by the session-start route (double progression),
 // the recovery route/page (weekly volume taxonomy, PRs, deload streaks).
 
-import { estimateOneRepMax } from "@/utils/nutrition-math"
+import { trendE1rm } from "@/utils/nutrition-math"
 import { getLocalWeekBounds } from "@/lib/time"
 
 // ─────────────────────────────────────────────────────────────
@@ -149,7 +149,12 @@ export interface ProgressionSuggestion {
   suggestedReps: number
   suggestedDurationSecs?: number // duration exercises only
   reason: string
+  /** Load jump used for this exercise, and where it came from. */
+  stepKg?: number
+  stepSource?: LoadStepSource
 }
+
+export type LoadStepSource = "manual" | "learned" | "default"
 
 /** "8-12" → {8,12} · "5" → {5,5} · "AMRAP"/free text → null (skip). */
 export function parseRepRange(targetReps: string): { bottom: number; top: number } | null {
@@ -168,10 +173,67 @@ export function parseRepRange(targetReps: string): { bottom: number; top: number
   return null
 }
 
-/** Smallest practical load jump: 2.5 kg on a barbell, 1 kg elsewhere. */
-export function plateStepKg(equipment: string): number {
-  return equipment === "barbell" ? 2.5 : 1
+// Smallest practical load jump per equipment type. Dumbbells usually come in
+// 2 kg (sometimes 2.5) jumps; machine stacks in 5 kg plates; cable stacks in
+// 2.5 kg; kettlebells in 4 kg. Bodyweight/household loads are free-form.
+const PLATE_STEP_KG: Record<string, number> = {
+  barbell: 2.5,
+  dumbbell: 2,
+  machine: 5,
+  cable: 2.5,
+  kettlebell: 4,
+  bodyweight: 1,
+  household: 1,
 }
+
+/** Smallest practical load jump for the equipment (1 kg when unknown). */
+export function plateStepKg(equipment: string): number {
+  return PLATE_STEP_KG[equipment] ?? 1
+}
+
+const STEP_TOLERANCE_KG = 0.15
+
+/**
+ * Learns a machine's weight step from the weights actually logged on it.
+ * 40/45/50 → 5 · 4.5/9/13.5 → 4.5 · 7/12/17 → 5 (offset grids are fine —
+ * suggestions are anchored on the current weight). Needs ≥ 3 distinct
+ * weights; returns null when the history is too thin or inconsistent.
+ */
+export function inferLoadStep(weights: number[]): number | null {
+  const distinct = [...new Set(weights.filter((w) => w > 0).map((w) => Math.round(w * 4) / 4))].sort((a, b) => a - b)
+  if (distinct.length < 3) return null
+  const diffs: number[] = []
+  for (let i = 1; i < distinct.length; i++) diffs.push(round2(distinct[i] - distinct[i - 1]))
+  // Largest candidate step that every logged weight sits on (relative to the lightest).
+  const candidates = [...new Set(diffs)].filter((d) => d >= 0.5).sort((a, b) => b - a)
+  for (const c of candidates) {
+    const fits = distinct.every((w) => {
+      const k = (w - distinct[0]) / c
+      return Math.abs(k - Math.round(k)) * c <= STEP_TOLERANCE_KG
+    })
+    if (fits) return c
+  }
+  return null
+}
+
+/** Step priority: the user's per-exercise setting → learned from history → equipment default. */
+export function resolveLoadStep(opts: {
+  manualStepKg?: number | null
+  loggedWeights?: number[]
+  equipment: string
+}): { stepKg: number; source: LoadStepSource } {
+  if (opts.manualStepKg && opts.manualStepKg > 0) return { stepKg: opts.manualStepKg, source: "manual" }
+  const learned = inferLoadStep(opts.loggedWeights ?? [])
+  if (learned) return { stepKg: learned, source: "learned" }
+  return { stepKg: plateStepKg(opts.equipment), source: "default" }
+}
+
+/** A jump bigger than this share of the current load is "too big" — add reps first. */
+export const BIG_JUMP_RATIO = 0.15
+/** How many reps above the top of the range to build before taking a big jump. */
+export const BIG_JUMP_EXTRA_REPS = 2
+
+const round2 = (n: number) => Math.round(n * 100) / 100
 
 /** Heaviest working set; ties → most reps. A real performed (weight, reps) pair. */
 export function pickTopSet<T extends PerformedSet>(sets: T[]): T | null {
@@ -199,6 +261,10 @@ export function computeProgression(opts: {
   sets: PerformedSet[]
   /** Prescribed working sets — progressing requires completing all of them. */
   targetSets?: number
+  /** User-set weight step for this exercise (overrides everything). */
+  manualStepKg?: number | null
+  /** Weights previously logged on this exercise — used to learn its step. */
+  loggedWeights?: number[]
 }): ProgressionSuggestion | null {
   const { targetReps, equipment, trackingType, sets } = opts
   const allSetsDone = sets.length >= (opts.targetSets ?? 1)
@@ -247,15 +313,48 @@ export function computeProgression(opts: {
     }
   }
 
+  const { stepKg: step, source: stepSource } = resolveLoadStep({
+    manualStepKg: opts.manualStepKg,
+    loggedWeights: opts.loggedWeights,
+    equipment,
+  })
+
   if (allHitTop && rpeOk) {
-    const step = plateStepKg(equipment)
-    const inc = Math.max(step, Math.round((topSet.weightKg * 0.025) / step) * step)
-    const next = round1(topSet.weightKg + inc)
+    // ~2.5% of the load, at least one step.
+    const steps = Math.max(1, Math.round((topSet.weightKg * 0.025) / step))
+    let next: number
+    if (stepSource === "default") {
+      // Equipment default: land on the standard grid (a 41 kg set → 45).
+      const onGrid = Math.round((topSet.weightKg + steps * step) / step) * step
+      next = round1(onGrid > topSet.weightKg ? onGrid : onGrid + step)
+    } else {
+      // Learned/manual step: the grid may be offset (7/12/17…), so add whole
+      // steps to the current weight, which the machine is known to have.
+      next = round1(topSet.weightKg + steps * step)
+    }
+    const jumpRatio = (next - topSet.weightKg) / topSet.weightKg
+
+    // Big jump (e.g. 20 → 25 kg): build a couple of extra reps first.
+    const minReps = Math.min(...sets.map((s) => s.reps))
+    if (jumpRatio > BIG_JUMP_RATIO && minReps < top + BIG_JUMP_EXTRA_REPS) {
+      const repGoal = Math.min(top + BIG_JUMP_EXTRA_REPS, minReps + 1)
+      return {
+        ready: false,
+        suggestedWeightKg: topSet.weightKg,
+        suggestedReps: repGoal,
+        reason: `הקפיצה הבאה (${next} ק"ג) גדולה — קודם ${repGoal} חזרות בכל הסטים`,
+        stepKg: step,
+        stepSource,
+      }
+    }
+
     return {
       ready: true,
       suggestedWeightKg: next,
       suggestedReps: bottom,
       reason: `כל הסטים הגיעו ל-${top} חזרות — עלה ל-${next} ק"ג`,
+      stepKg: step,
+      stepSource,
     }
   }
 
@@ -266,6 +365,8 @@ export function computeProgression(opts: {
     reason: allHitTop
       ? `הגעת לטווח אבל ה-RPE גבוה — אותו משקל, ${top} חזרות`
       : `אותו משקל — יעד ${repTarget} חזרות`,
+    stepKg: step,
+    stepSource,
   }
 }
 
@@ -281,14 +382,15 @@ export function metricKind(trackingType: string | null | undefined): MetricKind 
   return "e1rm"
 }
 
-/** Best-set metric: e1RM (weighted), reps (bodyweight) or seconds (holds). */
+/** Best-set metric: e1RM (weighted), reps (bodyweight) or seconds (holds).
+ *  Uses the trend e1RM (higher rep cap) so rep PRs above 12 at the same load count. */
 export function setMetric(
   kind: MetricKind,
   s: { weightKg: number; reps: number; durationSecs: number | null },
 ): number {
   if (kind === "duration") return s.durationSecs ?? 0
   if (kind === "reps") return s.reps
-  return estimateOneRepMax(s.weightKg, s.reps)
+  return trendE1rm(s.weightKg, s.reps)
 }
 
 /** Volume per tracking type: tonnage, total reps, or total seconds held. */
@@ -306,7 +408,10 @@ export function setVolume(
 // ─────────────────────────────────────────────────────────────
 
 export interface StreakSession {
-  startedAt: Date
+  /** Week assignment uses completedAt (like the weekly report / check-in);
+   *  startedAt is the fallback for callers that don't select it. */
+  completedAt?: Date | null
+  startedAt?: Date
   sets: {
     exerciseId: string
     weightKg: number
@@ -327,7 +432,7 @@ export function streakWindowStart(now: Date = new Date()): Date {
  * - consecutiveWeeks: local weeks in a row (counting back) with ≥ 1 completed
  *   session; the current partial week counts only if it already has one.
  * - stalledWeeks: consecutive COMPLETED weeks (most recent first) in which no
- *   main lift (compound, weighted) improved its best e1RM over the previous
+ *   main lift (compound, weighted) improved its best (trend) e1RM over the previous
  *   week. A week with no comparable main lifts ends the streak.
  */
 export function trainingWeekStreaks(
@@ -339,12 +444,15 @@ export function trainingWeekStreaks(
   const bestE1rm = weeks.map(() => new Map<string, number>())
 
   for (const s of sessions) {
-    const w = weeks.findIndex((b) => s.startedAt >= b.start && s.startedAt < b.nextStart)
+    const at = s.completedAt ?? s.startedAt
+    if (!at) continue
+    const w = weeks.findIndex((b) => at >= b.start && at < b.nextStart)
     if (w === -1) continue
     sessionCount[w]++
     for (const set of s.sets) {
       if (!set.exercise.isCompound || set.exercise.trackingType !== "weight_reps" || set.weightKg <= 0) continue
-      const e = estimateOneRepMax(set.weightKg, set.reps)
+      // Trend e1RM: more reps at the same load counts as improvement.
+      const e = trendE1rm(set.weightKg, set.reps)
       if (e > (bestE1rm[w].get(set.exerciseId) ?? 0)) bestE1rm[w].set(set.exerciseId, e)
     }
   }

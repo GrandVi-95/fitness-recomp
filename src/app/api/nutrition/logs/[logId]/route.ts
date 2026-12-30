@@ -3,7 +3,7 @@ import { revalidatePath } from "next/cache"
 import { db } from "@/lib/db"
 import { snapshotDayPlan } from "@/lib/targets-server"
 
-const DEMO_USER_ID = "demo-user"
+import { DEMO_USER_ID } from "@/lib/constants"
 
 /** PATCH /api/nutrition/logs/[logId]
  * Body: { status: "eaten" } — confirms a planned meal as eaten (it now counts

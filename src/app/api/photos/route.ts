@@ -2,7 +2,7 @@ import { NextResponse } from "next/server"
 import { db } from "@/lib/db"
 import { ValidationError, readJsonBody } from "@/lib/validate"
 
-const DEMO_USER_ID = "demo-user"
+import { DEMO_USER_ID } from "@/lib/constants"
 
 // Photos are resized client-side (max 1280px JPEG) before upload, so a real
 // upload is a few hundred KB; this cap stops oversized blobs reaching the DB.

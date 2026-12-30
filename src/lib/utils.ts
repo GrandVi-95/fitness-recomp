@@ -42,18 +42,6 @@ export function sumMacros(items: MacroTotals[]): MacroTotals {
   )
 }
 
-/** Protein pacing: returns true if current intake is behind schedule */
-export function isProteinBehindPace(
-  currentProtein: number,
-  targetProtein: number,
-  currentHour: number // 0–23
-): boolean {
-  if (currentHour < 8) return false
-  const expectedFraction = Math.min((currentHour - 8) / 14, 1) // 8am–10pm window
-  const expectedProtein = targetProtein * expectedFraction
-  return currentProtein < expectedProtein * 0.75 // behind by >25%
-}
-
 // ── Body weight analysis ──────────────────────────────────────
 
 /**
@@ -93,20 +81,6 @@ export function toDateString(date: Date): string {
 
 export function todayString(): string {
   return localDateStr()
-}
-
-export function formatDate(date: Date | string): string {
-  const d = typeof date === "string" ? new Date(date) : date
-  return d.toLocaleDateString("en-US", {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-  })
-}
-
-export function daysBetween(a: Date, b: Date): number {
-  const msPerDay = 1000 * 60 * 60 * 24
-  return Math.round(Math.abs(b.getTime() - a.getTime()) / msPerDay)
 }
 
 // ── Volume helpers ────────────────────────────────────────────

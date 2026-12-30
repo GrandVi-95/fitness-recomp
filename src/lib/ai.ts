@@ -7,13 +7,16 @@
 // rate limiting, key decryption and AI-output validation. Server-only.
 
 import { NextResponse } from "next/server"
+import Anthropic from "@anthropic-ai/sdk"
 import { decryptSecret } from "@/lib/secrets"
 import { takeRateLimit, AI_RATE_LIMIT } from "@/lib/rateLimit"
 import { validateFoodItem, ValidationError, type ValidFoodItem } from "@/lib/validate"
 
-// Primary + fallbacks (Google's recommended current Flash models). The 2.5
-// models were removed: Google now limits them to legacy users and they 404.
-export const GEMINI_MODELS = ["gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
+// Primary + fallbacks (verified against Google's model docs, Dec 2026):
+// gemini-3.8-flash is the current Flash; gemini-3.6-flash is its predecessor
+// (gemini-3.5-flash is deprecated and auto-routed to 3.6); 3.5-flash-lite is
+// the stable lite fallback. The 2.5 models 404 for non-legacy users.
+export const GEMINI_MODELS = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
 
 /** Every model was busy/unavailable — a temporary condition, not a bad request. */
 export class AIUnavailableError extends Error {
@@ -21,6 +24,33 @@ export class AIUnavailableError extends Error {
     super(message)
     this.name = "AIUnavailableError"
   }
+}
+
+/** The provider rejected the API key (401/403) — retrying won't help. */
+export class AIKeyError extends Error {
+  readonly provider: string
+  constructor(provider: string, message?: string) {
+    super(message ?? `${provider} API key is invalid or does not have access`)
+    this.name = "AIKeyError"
+    this.provider = provider
+  }
+}
+
+const KEY_PROVIDER_LABELS: Record<string, string> = { anthropic: "Anthropic", openai: "OpenAI", gemini: "Gemini" }
+
+/** Hebrew user-facing message for an AIKeyError. */
+export function aiKeyErrorMessage(err: AIKeyError): string {
+  return `מפתח ${KEY_PROVIDER_LABELS[err.provider] ?? err.provider} API לא תקין — בדוק את המפתח בדף ההגדרות`
+}
+
+/**
+ * Maps the shared AI errors to responses: AIKeyError → 400 (Hebrew key
+ * message), AIUnavailableError → 503. Null for anything else.
+ */
+export function aiErrorResponse(err: unknown): NextResponse | null {
+  if (err instanceof AIKeyError) return NextResponse.json({ error: aiKeyErrorMessage(err) }, { status: 400 })
+  if (err instanceof AIUnavailableError) return NextResponse.json({ error: AI_UNAVAILABLE_MESSAGE }, { status: 503 })
+  return null
 }
 
 export const AI_UNAVAILABLE_MESSAGE =
@@ -37,9 +67,11 @@ export const AI_TOTAL_DEADLINE_MS = 50_000
 const MIN_ATTEMPT_MS = 3_000
 
 // Request-body caps (checked before JSON parsing — see readJsonBody).
+// Vercel rejects request bodies over 4.5 MB before the function runs, so the
+// media caps stay under that (images are downscaled client-side first).
 export const TEXT_BODY_MAX_BYTES  = 20 * 1024
-export const IMAGE_BODY_MAX_BYTES = 7 * 1024 * 1024
-export const AUDIO_BODY_MAX_BYTES = 14 * 1024 * 1024
+export const IMAGE_BODY_MAX_BYTES = 4 * 1024 * 1024
+export const AUDIO_BODY_MAX_BYTES = 4 * 1024 * 1024
 // Free-text inputs (food descriptions, recipe ingredients) are capped too.
 export const MAX_FOOD_TEXT_CHARS = 4000
 
@@ -158,17 +190,32 @@ export function requestErrorResponse(err: unknown): NextResponse | null {
 
 /** Gemini key: the user's own key only when their provider is Gemini, else env. */
 export function resolveGeminiKey(aiProvider: string | null, storedKey: string | null): string | null {
-  const userKey = aiProvider === "gemini" ? decryptSecret(storedKey) : null
+  const decrypted = aiProvider === "gemini" ? decryptSecret(storedKey) : null
+  const userKey = decrypted && (providerForKey(decrypted) ?? "gemini") === "gemini" ? decrypted : null
   return userKey ?? process.env.GEMINI_API_KEY ?? process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? null
+}
+
+/** Best-effort provider guess from a key's well-known prefix; null = unknown format. */
+export function providerForKey(key: string): "anthropic" | "openai" | "gemini" | null {
+  if (key.startsWith("sk-ant-")) return "anthropic"
+  if (key.startsWith("AIza"))    return "gemini"
+  if (key.startsWith("sk-"))     return "openai"
+  return null
 }
 
 /**
  * Key for the user's chosen provider: user-saved key first, then that
- * provider's env var. Never falls back to a different provider.
+ * provider's env var. Never falls back to a different provider. A saved key
+ * whose prefix clearly belongs to another provider (e.g. an OpenAI key left
+ * over after switching to Anthropic) is ignored in favour of the env key.
  */
 export function resolveProviderKey(provider: string, storedKey: string | null): string | null {
   const userKey = decryptSecret(storedKey)
-  if (userKey) return userKey
+  if (userKey) {
+    const keyProvider = providerForKey(userKey)
+    if (keyProvider === null || keyProvider === provider) return userKey
+    console.warn(`[resolveProviderKey] saved key looks like ${keyProvider}, provider is ${provider} — using env key`)
+  }
   switch (provider) {
     case "anthropic": return process.env.ANTHROPIC_API_KEY ?? null
     case "openai":    return process.env.OPENAI_API_KEY ?? null
@@ -219,6 +266,14 @@ export function lowProteinMealThresholdG(weightKg: number | null | undefined): n
 }
 
 // ── Core caller ───────────────────────────────────────────────────────────────
+
+interface GeminiResponse {
+  candidates?: Array<{
+    content?: { parts?: Array<{ text?: string; thought?: boolean }> }
+    finishReason?: string
+  }>
+  promptFeedback?: { blockReason?: string }
+}
 
 /**
  * Call the Gemini REST API with automatic model fallback and retry-backoff.
@@ -281,14 +336,30 @@ export async function callGemini(
       }
 
       if (res.ok) {
-        const data = await res.json()
-        const text = (data.candidates?.[0]?.content?.parts?.[0]?.text ?? "").trim()
+        const data = await res.json().catch(() => null) as GeminiResponse | null
+        const candidate = data?.candidates?.[0]
+        // Thinking models can return several parts (thought parts excluded).
+        const text = (candidate?.content?.parts ?? [])
+          .filter((p) => !p.thought && typeof p.text === "string")
+          .map((p) => p.text)
+          .join("")
+          .trim()
+        const blockReason = data?.promptFeedback?.blockReason
+        const finishReason = candidate?.finishReason
+        // Empty, blocked or truncated (MAX_TOKENS, SAFETY, …) output is not a
+        // success — record it and try the next model.
+        if (blockReason || !text || (finishReason && finishReason !== "STOP")) {
+          const reason = blockReason ? `blocked (${blockReason})` : !text ? `empty (${finishReason ?? "no candidate"})` : `finishReason ${finishReason}`
+          console.warn(`[callGemini] ${model} attempt ${attempt} → ${reason}`)
+          lastError = `${model} ${reason}`
+          break // next model
+        }
         console.log(`[callGemini] ${model} succeeded on attempt ${attempt} (response length ${text.length})`)
         return stripMarkdownFences(text)
       }
 
       if (res.status === 401 || res.status === 403) {
-        throw new Error("Gemini API key is invalid or does not have access")
+        throw new AIKeyError("gemini", "Gemini API key is invalid or does not have access")
       }
 
       if ((res.status === 503 || res.status === 429) && attempt < MAX_RETRIES
@@ -306,4 +377,112 @@ export async function callGemini(
   }
 
   throw new AIUnavailableError(`All Gemini models failed. Last: ${lastError}`)
+}
+
+// ── Anthropic / OpenAI callers (shared by text logging + meal suggestions) ───
+// Both map failures onto the shared error types:
+//   401/403                                  → AIKeyError
+//   429 / 5xx / 529 overloaded / timeout / network → AIUnavailableError
+// Anything else (400s from a malformed request) propagates as a plain Error.
+
+export interface TextCallOptions {
+  apiKey:       string
+  system:       string
+  user:         string
+  maxTokens?:   number
+  temperature?: number
+  /** OpenAI only: enable native JSON-object mode. */
+  jsonMode?:    boolean
+}
+
+export const ANTHROPIC_TEXT_MODEL = "claude-haiku-4-5-20251001"
+export const OPENAI_TEXT_MODEL    = "gpt-4o-mini"
+
+export async function callAnthropic(opts: TextCallOptions): Promise<string> {
+  // Bounded: one retry at most, each attempt aborted after the shared timeout.
+  const client = new Anthropic({ apiKey: opts.apiKey, timeout: AI_REQUEST_TIMEOUT_MS, maxRetries: 1 })
+  let message: Anthropic.Message
+  try {
+    message = await client.messages.create({
+      model: ANTHROPIC_TEXT_MODEL,
+      max_tokens: opts.maxTokens ?? 8192,
+      ...(opts.temperature !== undefined && { temperature: opts.temperature }),
+      system: opts.system,
+      messages: [{ role: "user", content: opts.user }],
+    })
+  } catch (err) {
+    if (err instanceof Anthropic.APIConnectionError) {
+      // Includes APIConnectionTimeoutError.
+      console.warn(`[callAnthropic] ${err instanceof Anthropic.APIConnectionTimeoutError ? "timeout" : "connection error"}`)
+      throw new AIUnavailableError("Anthropic unreachable")
+    }
+    if (err instanceof Anthropic.APIError && typeof err.status === "number") {
+      const status = err.status
+      if (status === 401 || status === 403) throw new AIKeyError("anthropic")
+      if (status === 429 || status === 529 || status >= 500) {
+        console.warn(`[callAnthropic] HTTP ${status}`)
+        throw new AIUnavailableError(`Anthropic ${status}`)
+      }
+      console.error(`[callAnthropic] HTTP ${status}`)
+    }
+    throw err
+  }
+  const text = message.content
+    .filter((c): c is Anthropic.TextBlock => c.type === "text")
+    .map((c) => c.text)
+    .join("")
+    .trim()
+  if (!text) throw new Error("Unexpected response type from Anthropic")
+  if (message.stop_reason === "max_tokens") console.warn("[callAnthropic] response truncated (max_tokens)")
+  return text
+}
+
+export async function callOpenAI(opts: TextCallOptions): Promise<string> {
+  const MAX_ATTEMPTS = 3
+  const deadline = Date.now() + AI_TOTAL_DEADLINE_MS
+  let lastStatus: number | string = "deadline"
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    const timeLeft = deadline - Date.now()
+    if (timeLeft < MIN_ATTEMPT_MS) break
+    let res: Response
+    try {
+      res = await fetchWithTimeout("https://api.openai.com/v1/chat/completions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${opts.apiKey}` },
+        body: JSON.stringify({
+          model: OPENAI_TEXT_MODEL,
+          messages: [
+            { role: "system", content: opts.system },
+            { role: "user", content: opts.user },
+          ],
+          max_tokens: opts.maxTokens ?? 8192,
+          ...(opts.temperature !== undefined && { temperature: opts.temperature }),
+          ...(opts.jsonMode && { response_format: { type: "json_object" } }),
+        }),
+      }, Math.min(AI_REQUEST_TIMEOUT_MS, timeLeft))
+    } catch (err) {
+      lastStatus = isAbortError(err) ? "timeout" : "network error"
+      console.warn(`[callOpenAI] attempt ${attempt} → ${lastStatus}`)
+      break
+    }
+    if (res.ok) {
+      const data = await res.json().catch(() => null) as
+        { choices?: Array<{ message?: { content?: string | null } }> } | null
+      return (data?.choices?.[0]?.message?.content ?? "").trim()
+    }
+    if (res.status === 401 || res.status === 403) throw new AIKeyError("openai")
+    lastStatus = res.status
+    const transient = res.status === 429 || res.status >= 500
+    if (!transient) {
+      console.error(`[callOpenAI] HTTP ${res.status}`)
+      throw new Error(`OpenAI error: ${res.status}`)
+    }
+    if (attempt < MAX_ATTEMPTS && deadline - Date.now() > RETRY_DELAY_MS + MIN_ATTEMPT_MS) {
+      console.warn(`[callOpenAI] attempt ${attempt} → ${res.status}, retrying in ${RETRY_DELAY_MS}ms`)
+      await new Promise((r) => setTimeout(r, RETRY_DELAY_MS))
+      continue
+    }
+    break
+  }
+  throw new AIUnavailableError(`OpenAI unavailable: ${lastStatus}`)
 }
